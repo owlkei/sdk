@@ -96,7 +96,8 @@ Rule numbers (V1-V21) are the design's, so a test or a bug report can cite them.
   ```
   `error` is the REST error body, byte for byte what the server's HTTP layer writes for the same
   exception (`code`, `error`, `message`, `fields` for validation, `requestId`). `id` is absent when
-  the message had none or an invalid one. `retryAfter` is present only with 429 and 503 answers that
+  the message had none or an invalid one. `id` is also absent when the server could not hold the
+  message (a 503 at a full budget). `retryAfter` is present only with 429 and 503 answers that
   have one. The connection stays open after an `error`.
 - **V12. Codes.** HTTP status codes; a client accepts codes not listed here.
 
@@ -129,10 +130,10 @@ Rule numbers (V1-V21) are the design's, so a test or a bug report can cite them.
   | 1000 | normal, answered to the client's close | - |
   | 1001 | the server is shutting down | reconnect with backoff |
   | 1002, 1003, 1007 | protocol error, unsupported data, invalid UTF-8 (RFC 6455) | fix the client |
-  | 1008 | too many invalid messages | do not reconnect automatically |
+  | 1008 | too many invalid or refused messages | do not reconnect automatically |
   | 1009 | a frame over 65,536 bytes | do not resend |
   | 1011 | server error | reconnect with backoff |
-  | 1013 | the server is out of memory for WebSockets (its budget is full) | reconnect with a jittered backoff of at least 1 s, then subscribe again to every topic |
+  | 1013 | the server's memory budget for WebSockets is full and this connection holds the most | reconnect with a jittered backoff of at least 1 s, then subscribe again to every topic |
   | 4408 | the connection reached its maximum lifetime | reconnect at once, with jitter |
   | 4429 | the client reads too slowly | reconnect with backoff |
   | 4401 | the session ended (logout, revoked or expired) | do not reconnect with the same credentials; sign in again |
@@ -214,8 +215,10 @@ A connection signs in with `Authorization: Bearer <token>` at the handshake, nev
 the URL.
 
 A second app, the **budget app**, declares the same topics without `pending` and `failed`. Its
-`WS.MaxMemory` is 1 MiB and its `MaxConnections` 51, with no limit per address: 51 open connections
-hold 51 × 20 KiB of the 1,048,576 bytes, so less than one message cost (8 KiB) is left, and the next
-message of any of them, a `ping` included, is closed with 1013. A suite fills it with 50 idle
-connections next to its client's to check that the client reconnects after 1013 and subscribes
-again (V15, V17).
+`WS.MaxMemory` is 1 MiB and its `MaxConnections` 51, with no limit per address. An idle connection
+holds 20 KiB; one subscribed to the 128 topics `rooms.1.messages` to `rooms.128.messages` holds about
+80 KiB, over half of what one client may hold there (64 KiB), so it is the only heavy connection. A
+suite subscribes its client to those 128 topics, then opens idle connections until a handshake is
+refused with 503: that refusal makes the server close its heaviest connection, the client, with
+1013, while a `ping` of an idle connection is still answered. The suite checks that the client waits
+at least 1 s, reconnects and subscribes again (V15, V17).

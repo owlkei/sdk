@@ -804,14 +804,12 @@ func TestDial_CloseEndsConnection(t *testing.T) {
 
 const fuzzAcceptMarker = "@ACCEPT@"
 
-var fuzzAcceptStandIn = strings.Repeat("A", 28)
-
 type fuzzVerdict struct {
 	decided bool
 	ok      bool
 }
 
-func refDialVerdict(raw []byte) fuzzVerdict {
+func refDialVerdict(raw []byte, accept string) fuzzVerdict {
 	end := bytes.Index(raw, []byte("\r\n\r\n"))
 	if end < 0 {
 		return fuzzVerdict{}
@@ -861,7 +859,7 @@ func refDialVerdict(raw []byte) fuzzVerdict {
 	if !hasUpgrade || values["sec-websocket-extensions"] != nil {
 		return fuzzVerdict{decided: true}
 	}
-	if acc := values["sec-websocket-accept"]; len(acc) != 1 || acc[0] != fuzzAcceptStandIn {
+	if acc := values["sec-websocket-accept"]; len(acc) != 1 || acc[0] != accept {
 		return fuzzVerdict{decided: true}
 	}
 	if p, ok := values["sec-websocket-protocol"]; ok && (len(p) != 1 || p[0] != "chat") {
@@ -907,20 +905,30 @@ func FuzzDialResponse(f *testing.F) {
 		"HTTP/1.1 101\r\nupgrade: WebSocket\r\nconnection: keep-alive, upgrade\r\nsec-websocket-accept: " + fuzzAcceptMarker + "\r\n\r\n",
 		"\r\n\r\n",
 		"HTTP/1.1 101 Switching Protocols\n",
+		valid + "X-" + fuzzAcceptMarker + ": v\r\n\r\n",
+		valid + "X-Echo: " + fuzzAcceptMarker + "\r\n\r\n",
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		verdict := refDialVerdict(bytes.ReplaceAll(raw, []byte(fuzzAcceptMarker), []byte(fuzzAcceptStandIn)))
+		verdicts := make(chan fuzzVerdict, 1)
+		isDialed := false
 		dial := func(context.Context, string, string) (net.Conn, error) {
+			isDialed = true
 			client, server := net.Pipe()
 			go func() {
 				br := bufio.NewReader(server)
 				r, err := http.ReadRequest(br)
-				if err == nil {
-					_, _ = server.Write(bytes.ReplaceAll(raw, []byte(fuzzAcceptMarker), []byte(acceptFor(r))))
+				if err != nil {
+					verdicts <- fuzzVerdict{}
+					_ = server.Close()
+					return
 				}
+				accept := acceptFor(r)
+				sent := bytes.ReplaceAll(raw, []byte(fuzzAcceptMarker), []byte(accept))
+				verdicts <- refDialVerdict(sent, accept)
+				_, _ = server.Write(sent)
 				_ = server.Close()
 			}()
 			return client, nil
@@ -936,6 +944,10 @@ func FuzzDialResponse(f *testing.F) {
 		}
 		if errors.Is(err, ErrTimeout) {
 			t.Fatal(test.DiffMessage(err, "a decision before the timeout", "D2: a response the fake transport sent whole"))
+		}
+		verdict := fuzzVerdict{}
+		if isDialed {
+			verdict = <-verdicts
 		}
 		if !verdict.decided {
 			return

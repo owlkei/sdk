@@ -83,6 +83,19 @@ function filler(at: string): Promise<WebSocket> {
   });
 }
 
+function pong(socket: WebSocket | undefined): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (socket === undefined) {
+      resolve(false);
+      return;
+    }
+    socket.onmessage = (event) => {
+      resolve(typeof event.data === "string" && event.data.includes('"type":"pong"'));
+    };
+    socket.send('{"type":"ping","id":"p1"}');
+  });
+}
+
 afterEach(() => {
   for (const client of clients.splice(0)) client.close();
 });
@@ -196,12 +209,21 @@ describe.skipIf(budgetURL === undefined)("Client against OWLKEI_CONFORMANCE_BUDG
   it("reconnects after a 1013 close and subscribes again", async () => {
     const client = open({ backoff: { minMs: 10, maxMs: 20 } }, budgetURL);
     await client.subscribe("echo", () => undefined);
-    const fillers = await Promise.all(
-      Array.from({ length: BUDGET_CONNECTIONS - 1 }, () => filler(budgetURL ?? "")),
-    );
+    for (let n = 1; n <= 128; n++) {
+      await client.subscribe(`rooms.${String(n)}.messages`, () => undefined);
+    }
+    const lost = reconnecting(client);
+    const fillers: WebSocket[] = [];
     try {
-      const lost = reconnecting(client);
-      client.ping().catch(() => undefined);
+      for (;;) {
+        try {
+          fillers.push(await filler(budgetURL ?? ""));
+        } catch {
+          break;
+        }
+        expect(fillers.length).toBeLessThan(BUDGET_CONNECTIONS);
+      }
+      await expect(pong(fillers[0])).resolves.toBe(true);
       await expect(lost).resolves.toMatchObject({ closeCode: 1013 });
       expect((await lost).delayMs).toBeGreaterThanOrEqual(1000);
     } finally {
@@ -210,7 +232,7 @@ describe.skipIf(budgetURL === undefined)("Client against OWLKEI_CONFORMANCE_BUDG
     await once(client, "open");
     await client.subscribe("echo", () => undefined);
     await expect(client.publish("echo", { text: "again" })).resolves.toEqual({ text: "again" });
-  }, 15_000);
+  }, 20_000);
 });
 
 function sessionBase(at: string): string {
