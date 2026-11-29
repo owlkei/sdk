@@ -1,0 +1,83 @@
+{
+  "name": "metrics-routes",
+  "kind": "session",
+  "description": "a 1h read of the route table: schema, window, routes_untracked 0, next 0, total any",
+  "rules": [
+    "Q1",
+    "Q5",
+    "Q6"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"metrics-routes\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"metrics-routes\",\"data\":{\"window\":\"1h\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "window": "1h",
+            "now_s": "@any",
+            "from_s": "@any",
+            "since_s": "@any",
+            "seconds": "@any",
+            "bounds_us": [
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              1000000,
+              2500000,
+              5000000
+            ],
+            "stages": [
+              "pre-route",
+              "middleware",
+              "guard",
+              "pre_interceptor",
+              "pipe",
+              "handler",
+              "post_interceptor",
+              "exception_filter",
+              "render",
+              "storage"
+            ],
+            "total": "@any",
+            "unmatched": "@any",
+            "other": "@any",
+            "routes": "@any",
+            "routes_untracked": 0,
+            "next": 0
+          }
+        }
+      }
+    }
+  ]
+}

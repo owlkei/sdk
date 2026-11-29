@@ -68,6 +68,80 @@ export interface RunJob {
   readonly run_id?: string;
 }
 
+/** A window of the metrics (spec Q2, N4, N5). */
+export type MetricsWindow = "5m" | "15m" | "1h" | "6h";
+
+/** The counts of a series over a slot or a window (spec Q2, Q5): classes, sums and histogram. */
+export interface MetricCounts {
+  readonly "2xx": number;
+  readonly "3xx": number;
+  readonly "4xx": number;
+  readonly "5xx": number;
+  readonly sum_us: number;
+  readonly buckets: readonly number[];
+  readonly stages_us: readonly number[];
+}
+
+/** One tick's point of the app's series, sent to a `metrics` subscriber (spec Q4). */
+export interface MetricsPoint {
+  readonly schema: number;
+  readonly at_s: number;
+  readonly step_s: number;
+  readonly http: MetricCounts;
+  readonly runtime: Readonly<Record<string, number>>;
+  readonly ws?: Readonly<Record<string, number>>;
+}
+
+/** A window of the app's series, one entry per point in each array, oldest first (spec Q2). */
+export interface MetricsSeries {
+  readonly schema: number;
+  readonly window: MetricsWindow;
+  readonly step_s: number;
+  readonly now_s: number;
+  readonly since_s: number;
+  readonly cpus: number;
+  readonly bounds_us: readonly number[];
+  readonly stages: readonly string[];
+  readonly at_s: readonly number[];
+  readonly http: {
+    readonly "2xx": readonly number[];
+    readonly "3xx": readonly number[];
+    readonly "4xx": readonly number[];
+    readonly "5xx": readonly number[];
+    readonly sum_us: readonly number[];
+    readonly buckets: readonly (readonly number[])[];
+    readonly stages_us: readonly (readonly number[])[];
+  };
+  readonly runtime: Readonly<Record<string, readonly number[]>>;
+  readonly ws?: Readonly<Record<string, readonly number[]>>;
+  readonly more: boolean;
+}
+
+/** A registered route's counts over the window (spec Q5). */
+export interface RouteMetricsRow extends MetricCounts {
+  readonly method: string;
+  readonly route: string;
+  readonly handlers: readonly string[];
+}
+
+/** The route table of a window: every row of every page (spec Q5, Q6). */
+export interface RouteMetrics {
+  readonly schema: number;
+  readonly window: MetricsWindow;
+  readonly now_s: number;
+  readonly from_s: number;
+  readonly since_s: number;
+  readonly seconds: number;
+  readonly bounds_us: readonly number[];
+  readonly stages: readonly string[];
+  readonly total: MetricCounts;
+  readonly unmatched: MetricCounts;
+  readonly other: MetricCounts;
+  readonly routes: readonly RouteMetricsRow[];
+  readonly routes_untracked: number;
+  readonly next: number;
+}
+
 /** Opens the devtools WebSocket with a list of subprotocols; the platform's `WebSocket` does. */
 export type DevtoolsWebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
@@ -107,6 +181,15 @@ export interface Devtools {
   ): Promise<Recent>;
   /** Runs a job now, through its guards (spec S8, S9). */
   runJob(name: string): Promise<RunJob>;
+  /**
+   * Reads a window of the app's series, following `more` until the newest point; with `afterS`,
+   * only the points after it (spec Q2, Q3).
+   */
+  metrics(window: MetricsWindow, options?: { readonly afterS?: number }): Promise<MetricsSeries>;
+  /** Reads the route table of a window, following `next` over every page (spec Q5, Q6). */
+  routeMetrics(window: MetricsWindow): Promise<RouteMetrics>;
+  /** Calls `handler` with each tick's point (spec Q4); subscribes again after a reconnect. */
+  onMetrics(handler: (point: MetricsPoint) => void): Promise<Subscription>;
   /** Closes the connection for good. */
   close(): void;
 }
@@ -266,6 +349,51 @@ class DevtoolsClient implements Devtools {
     return reply as unknown as RunJob;
   }
 
+  async metrics(
+    window: MetricsWindow,
+    options: { readonly afterS?: number } = {},
+  ): Promise<MetricsSeries> {
+    await this.#ensure("metrics");
+    let page = await this.#metricsPage(window, options.afterS);
+    let joined = page;
+    while (page.more) {
+      const last = page.at_s.at(-1);
+      if (last === undefined) throw new Error("owlkei: the app sent a malformed metrics page");
+      page = await this.#metricsPage(window, last);
+      joined = joinSeries(joined, page);
+    }
+    return joined;
+  }
+
+  async routeMetrics(window: MetricsWindow): Promise<RouteMetrics> {
+    await this.#ensure("metrics-routes");
+    const rows: RouteMetricsRow[] = [];
+    let offset = 0;
+    for (;;) {
+      const reply = await this.client.publish("metrics-routes", { window, offset });
+      if (
+        !isRecord(reply) ||
+        !Array.isArray(reply["routes"]) ||
+        typeof reply["next"] !== "number"
+      ) {
+        throw new Error("owlkei: the app sent a malformed route table");
+      }
+      const page = reply as unknown as RouteMetrics;
+      rows.push(...page.routes);
+      if (page.next === 0) return { ...page, routes: rows };
+      if (page.next <= offset) throw new Error("owlkei: the app sent a malformed route table");
+      offset = page.next;
+    }
+  }
+
+  onMetrics(handler: (point: MetricsPoint) => void): Promise<Subscription> {
+    return this.client.subscribe("metrics", (data) => {
+      if (isRecord(data) && typeof data["at_s"] === "number" && isRecord(data["http"])) {
+        handler(data as unknown as MetricsPoint);
+      }
+    });
+  }
+
   close(): void {
     this.#streams.clear();
     this.client.close();
@@ -273,6 +401,16 @@ class DevtoolsClient implements Devtools {
 
   async #ensure(topic: string): Promise<void> {
     await this.client.subscribe(topic, ignore);
+  }
+
+  async #metricsPage(window: MetricsWindow, afterS: number | undefined): Promise<MetricsSeries> {
+    const data: Record<string, string | number> = { window };
+    if (afterS !== undefined && afterS > 0) data["after_s"] = afterS;
+    const reply = await this.client.publish("metrics", data);
+    if (!isRecord(reply) || !Array.isArray(reply["at_s"]) || !isRecord(reply["http"])) {
+      throw new Error("owlkei: the app sent a malformed metrics page");
+    }
+    return reply as unknown as MetricsSeries;
   }
 
   async #readSection(name: SectionName): Promise<unknown> {
@@ -345,6 +483,26 @@ function sectionReply(reply: unknown, name: SectionName, offset: number): Sectio
     throw new Error("owlkei: the app sent a malformed snapshot chunk");
   }
   return { id: reply["id"], size: reply["size"], text: reply["text"] };
+}
+
+function joinSeries(first: MetricsSeries, next: MetricsSeries): MetricsSeries {
+  const series: MetricsSeries = {
+    ...next,
+    at_s: [...first.at_s, ...next.at_s],
+    http: joinColumns<unknown>(first.http, next.http) as MetricsSeries["http"],
+    runtime: joinColumns(first.runtime, next.runtime),
+  };
+  if (first.ws === undefined || next.ws === undefined) return series;
+  return { ...series, ws: joinColumns(first.ws, next.ws) };
+}
+
+function joinColumns<T>(
+  first: Readonly<Record<string, readonly T[]>>,
+  next: Readonly<Record<string, readonly T[]>>,
+): Readonly<Record<string, readonly T[]>> {
+  const out: Record<string, readonly T[]> = {};
+  for (const [key, values] of Object.entries(first)) out[key] = [...values, ...(next[key] ?? [])];
+  return out;
 }
 
 function deliver(s: Stream, event: StreamEvent): void {

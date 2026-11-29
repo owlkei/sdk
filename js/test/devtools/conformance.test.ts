@@ -4,6 +4,7 @@ import {
   OwlkeiError,
   connect,
   type Devtools,
+  type MetricsPoint,
   type SectionName,
   type StreamEvent,
   type StreamName,
@@ -30,7 +31,7 @@ const SECTIONS: readonly SectionName[] = [
 
 function inbox<T>(fits: (value: T) => boolean): {
   readonly handler: (value: T) => void;
-  next(label: string): Promise<T>;
+  next(label: string, ms?: number): Promise<T>;
 } {
   const queued: T[] = [];
   let wake: (() => void) | undefined;
@@ -40,14 +41,13 @@ function inbox<T>(fits: (value: T) => boolean): {
       queued.push(value);
       wake?.();
     },
-    next: async (label) => {
-      const deadline = Date.now() + waitMs;
+    next: async (label, ms = waitMs) => {
+      const deadline = Date.now() + ms;
       for (;;) {
         const first = queued.shift();
         if (first !== undefined) return first;
         const remaining = deadline - Date.now();
-        if (remaining <= 0)
-          throw new Error(`${label}: nothing arrived within ${String(waitMs)} ms`);
+        if (remaining <= 0) throw new Error(`${label}: nothing arrived within ${String(ms)} ms`);
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, remaining);
           wake = () => {
@@ -87,7 +87,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(9);
+      expect(vectors.length).toBeGreaterThanOrEqual(13);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -109,6 +109,8 @@ describe.skipIf(app === undefined)(
         "storage",
         "connections",
         "run-job",
+        "metrics",
+        "metrics-routes",
       ]);
       expect(hello.sections).toContain("jobs");
     });
@@ -215,6 +217,26 @@ describe.skipIf(app === undefined)(
         await connections.stop();
       }
     });
+
+    it("counts a request: an onMetrics event within 15 s, then the window and the route table (F4)", async () => {
+      const ticks = inbox<MetricsPoint>(() => true);
+      const sub = await dt.onMetrics(ticks.handler);
+      try {
+        const response = await fetch(`${origin}/session/login`, { method: "POST" });
+        expect(response.status).toBe(200);
+        const point = await ticks.next("metrics event", 15_000);
+        expect(typeof point.http["2xx"]).toBe("number");
+        expect(typeof point.http["4xx"]).toBe("number");
+        expect(typeof point.http.sum_us).toBe("number");
+        const series = await dt.metrics("5m");
+        expect(series.at_s.length).toBeGreaterThanOrEqual(1);
+        expect(series.http["2xx"]).toHaveLength(series.at_s.length);
+        const table = await dt.routeMetrics("5m");
+        expect(table.routes.some((r) => r.route === "/session/login")).toBe(true);
+      } finally {
+        await sub.unsubscribe();
+      }
+    }, 30_000);
 
     it("reads the ring of a stream with recent", async () => {
       const got = inbox<StreamEvent>(() => true);

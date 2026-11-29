@@ -6,6 +6,7 @@ import {
   parsePairing,
   type Devtools,
   type DevtoolsOptions,
+  type MetricsPoint,
   type StreamEvent,
 } from "../../src/devtools/index.js";
 import { FakeSocket, settle } from "../ws/fake.js";
@@ -322,5 +323,163 @@ describe("onChange", () => {
       ["jobs", { items: [] }],
       ["modules", undefined],
     ]);
+  });
+});
+
+function seriesPage(
+  at: readonly number[],
+  more: boolean,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const per = (v: number): number[] => at.map(() => v);
+  return {
+    schema: 1,
+    window: "1h",
+    step_s: 60,
+    now_s: 1795947310,
+    since_s: 1795940531,
+    cpus: 8,
+    bounds_us: [100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000],
+    stages: ["pre-route", "middleware", "guard"],
+    at_s: at,
+    http: {
+      "2xx": per(4),
+      "3xx": per(0),
+      "4xx": per(1),
+      "5xx": per(0),
+      sum_us: per(900),
+      buckets: at.map(() => [1, 2, 3]),
+      stages_us: at.map(() => [0, 0, 7]),
+    },
+    runtime: { heap_bytes: per(18234568), goroutines: per(14), gc_count: per(1) },
+    more,
+    ...extra,
+  };
+}
+
+function rowsPage(routes: readonly string[], next: number, total: number): Record<string, unknown> {
+  const counts = { sum_us: 0, buckets: [0], stages_us: [0] };
+  return {
+    schema: 1,
+    window: "1h",
+    now_s: 1795947310,
+    from_s: 1795944000,
+    since_s: 1795940531,
+    seconds: 3310,
+    bounds_us: [100],
+    stages: ["handler"],
+    total: { "2xx": total, "3xx": 0, "4xx": 0, "5xx": 0, ...counts },
+    unmatched: { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, ...counts },
+    other: { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, ...counts },
+    routes: routes.map((route) => ({
+      method: "GET",
+      route,
+      handlers: ["C.READ"],
+      "2xx": 1,
+      "3xx": 0,
+      "4xx": 0,
+      "5xx": 0,
+      ...counts,
+    })),
+    routes_untracked: 0,
+    next,
+  };
+}
+
+describe("metrics (F3)", () => {
+  it("subscribes once, reads the window and joins two pages by after_s", async () => {
+    const reads: unknown[] = [];
+    const { dt, socket } = open((topic, data) => {
+      reads.push([topic, data]);
+      const d = data as { after_s?: number };
+      if (d.after_s === undefined || d.after_s === 0) {
+        return { reply: seriesPage([1795947240, 1795947300], true) };
+      }
+      return { reply: seriesPage([1795947360], false) };
+    });
+    const series = await dt.metrics("1h");
+    expect(series.at_s).toEqual([1795947240, 1795947300, 1795947360]);
+    expect(series.http["2xx"]).toEqual([4, 4, 4]);
+    expect(series.http.buckets).toEqual([
+      [1, 2, 3],
+      [1, 2, 3],
+      [1, 2, 3],
+    ]);
+    expect(series.runtime["goroutines"]).toEqual([14, 14, 14]);
+    expect(series.more).toBe(false);
+    expect(reads).toEqual([
+      ["metrics", expect.objectContaining({ window: "1h" })],
+      ["metrics", expect.objectContaining({ window: "1h", after_s: 1795947300 })],
+    ]);
+    await dt.metrics("5m", { afterS: 1795947000 });
+    expect(
+      socket.sentJSON().filter((m) => m["type"] === "subscribe" && m["topic"] === "metrics"),
+    ).toHaveLength(1);
+    expect(reads[2]).toEqual([
+      "metrics",
+      expect.objectContaining({ window: "5m", after_s: 1795947000 }),
+    ]);
+  });
+
+  it("joins a two-page route table and keeps the last page's totals", async () => {
+    const reads: unknown[] = [];
+    const { dt, socket } = open((topic, data) => {
+      reads.push([topic, data]);
+      const d = data as { offset?: number };
+      if (!d.offset) return { reply: rowsPage(["/a", "/b"], 2, 3) };
+      return { reply: rowsPage(["/c"], 0, 3) };
+    });
+    const table = await dt.routeMetrics("1h");
+    expect(table.routes.map((r) => r.route)).toEqual(["/a", "/b", "/c"]);
+    expect(table.total["2xx"]).toBe(3);
+    expect(table.next).toBe(0);
+    expect(reads[1]).toEqual([
+      "metrics-routes",
+      expect.objectContaining({ window: "1h", offset: 2 }),
+    ]);
+    expect(socket.sentJSON()[0]).toMatchObject({ type: "subscribe", topic: "metrics-routes" });
+  });
+
+  it("rejects a 422 with the OwlkeiError", async () => {
+    const { dt } = open(() => ({ error: 422 }));
+    const err = await dt.metrics("5m").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OwlkeiError);
+    expect(err).toMatchObject({ code: 422 });
+    const routes = await dt.routeMetrics("5m").catch((e: unknown) => e);
+    expect(routes).toBeInstanceOf(OwlkeiError);
+    expect(routes).toMatchObject({ code: 422 });
+  });
+
+  it("delivers each tick's event to onMetrics and subscribes again after a reconnect", async () => {
+    const { dt, socket } = open();
+    const got: MetricsPoint[] = [];
+    await dt.onMetrics((p) => got.push(p));
+    const point = {
+      schema: 1,
+      at_s: 1795947300,
+      step_s: 10,
+      http: {
+        "2xx": 38,
+        "3xx": 1,
+        "4xx": 0,
+        "5xx": 0,
+        sum_us: 70114,
+        buckets: [2],
+        stages_us: [0],
+      },
+      runtime: { goroutines: 14 },
+    };
+    socket.event("metrics", point);
+    expect(got).toEqual([point]);
+    expect(socket.sentJSON()[0]).toMatchObject({ type: "subscribe", topic: "metrics" });
+    socket.drop(1001);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const next = DevtoolsSocket.current();
+    expect(next).not.toBe(socket);
+    next.open();
+    await drain();
+    expect(next.sentJSON()[0]).toMatchObject({ type: "subscribe", topic: "metrics" });
+    next.event("metrics", { ...point, at_s: 1795947310 });
+    expect(got.map((p) => p.at_s)).toEqual([1795947300, 1795947310]);
   });
 });
