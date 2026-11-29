@@ -1,0 +1,50 @@
+{
+  "name": "metrics-unknown-window",
+  "kind": "session",
+  "description": "a window that is not 5m, 15m, 1h or 6h is 422 with fields.window rule oneof, never an echo",
+  "rules": [
+    "Q7"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"metrics\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"metrics\",\"data\":{\"window\":\"zz-LEAK\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 422,
+            "error": "Unprocessable Entity",
+            "message": "Unprocessable Entity",
+            "requestId": "@id",
+            "fields": {
+              "window": {
+                "rule": "oneof",
+                "message": "Must be one of the allowed values"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

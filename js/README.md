@@ -65,8 +65,8 @@ already sent when it dropped reject with a `ConnectionError`.
 ## @owlkei/sdk/devtools
 
 Reads the devtools of an app started with `IsDevtool: true` on the same machine
-([spec](../spec/devtools/v1/README.md)): the hello, the snapshot by section, the live streams, and
-running a job. The app prints a pairing link on its terminal,
+([spec](../spec/devtools/v1/README.md)): the hello, the snapshot by section, the live streams, the metrics,
+and running a job. The app prints a pairing link on its terminal,
 `https://devtools.owlkei.com/#app=http://localhost:3000&token=okd1_…`.
 
 ```ts
@@ -82,6 +82,9 @@ const routes = await dt.section("controller"); // the chunks joined, then parsed
 await dt.stream("errors", (e) => show(e), { recent: 20 }); // the ring's newest 20, then live
 await dt.onChange((section, value) => update(section, value));
 const run = await dt.runJob("tick"); // { status: "started", run_id: "…" }
+const series = await dt.metrics("1h"); // every point of the last hour, pages joined
+const table = await dt.routeMetrics("15m"); // every route with a request in the window
+await dt.onMetrics((point) => chart(point)); // one point every 10 s
 
 dt.close();
 ```
@@ -99,10 +102,13 @@ In a page without a bundler: `<script src="owlkei.devtools.min.js"></script>` de
 | `dt.stream(name, handler, options?)`   | the events of `requests`, `errors`, `jobs`, `storage` or `connections`, once each in `seq` order; `recent: n` delivers the ring's newest `n` first; after a reconnect it reads the ring from its last `seq`     |
 | `dt.recent(name, options?)`            | one read of a ring: `{ first, last, events, more }`, the events after `after`, at most `limit` (1 to 100)                                                                                                       |
 | `dt.runJob(name)`                      | runs a job through its guards: `{ status, run_id? }`, `status` one of `started`, `running`, `unknown`, `stopping`, `pending`, `failed`                                                                          |
+| `dt.metrics(window, { afterS }?)`      | the app's series for `5m`, `15m`, `1h` or `6h` (spec Q2): `at_s` and one array per member under `http`, `runtime`, `ws`, the pages joined by `after_s`; with `afterS` only the newer points                     |
+| `dt.routeMetrics(window)`              | the route table of a window (spec Q5): every row of every page, `total`, `unmatched`, `other` of the last page                                                                                                  |
+| `dt.onMetrics(handler)`                | `handler(point)` with each tick's point (spec Q4); subscribes again after a reconnect                                                                                                                           |
 | `dt.client`                            | the `Client` underneath: `state`, `on("open" \| "reconnecting" \| "close" \| "error")`                                                                                                                          |
 | `dt.close()`                           | closes for good                                                                                                                                                                                                 |
 
 The client stays subscribed to a topic it has read (a section, a ring, `run-job`), since the
 server answers a publish only on a subscribed topic. Events are collected only while a devtools
-client is attached; their `error`, `panic`, `stack` and `statement` members are the application's
+client is attached; metrics for the life of the app process; their `error`, `panic`, `stack` and `statement` members are the application's
 own text: show them as text, never as markup.

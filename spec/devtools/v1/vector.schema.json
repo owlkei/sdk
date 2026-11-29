@@ -26,7 +26,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^[GKLSTV][0-9]+$"
+        "pattern": "^[GHKLNQSTVW][0-9]+$"
       }
     },
     "steps": {

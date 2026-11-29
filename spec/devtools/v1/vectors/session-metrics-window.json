@@ -1,0 +1,82 @@
+{
+  "name": "metrics-window",
+  "kind": "session",
+  "description": "a 5m read of the app's series: schema, window, step_s 10, bounds_us and stages exact, the rest any, more false",
+  "rules": [
+    "Q1",
+    "Q2",
+    "Q3"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"metrics\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"metrics\",\"data\":{\"window\":\"5m\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "window": "5m",
+            "step_s": 10,
+            "now_s": "@any",
+            "since_s": "@any",
+            "cpus": "@any",
+            "bounds_us": [
+              100,
+              250,
+              500,
+              1000,
+              2500,
+              5000,
+              10000,
+              25000,
+              50000,
+              100000,
+              250000,
+              500000,
+              1000000,
+              2500000,
+              5000000
+            ],
+            "stages": [
+              "pre-route",
+              "middleware",
+              "guard",
+              "pre_interceptor",
+              "pipe",
+              "handler",
+              "post_interceptor",
+              "exception_filter",
+              "render",
+              "storage"
+            ],
+            "at_s": "@any",
+            "http": "@any",
+            "runtime": "@any",
+            "ws": "@any",
+            "more": false
+          }
+        }
+      }
+    }
+  ]
+}

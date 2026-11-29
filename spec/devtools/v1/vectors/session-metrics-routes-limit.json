@@ -1,0 +1,51 @@
+{
+  "name": "metrics-routes-limit",
+  "kind": "session",
+  "description": "a limit of 201 is 422 with fields.limit rule max",
+  "rules": [
+    "Q7"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"metrics-routes\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"metrics-routes\",\"data\":{\"window\":\"1h\",\"limit\":201}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 422,
+            "error": "Unprocessable Entity",
+            "message": "Unprocessable Entity",
+            "requestId": "@id",
+            "fields": {
+              "limit": {
+                "rule": "max",
+                "param": "200",
+                "message": "Must be at most 200"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

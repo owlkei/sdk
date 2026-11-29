@@ -4,17 +4,19 @@ The wire contract between an Owlkei Go app started with `IsDevtool: true` and it
 (the hosted page at `https://devtools.owlkei.com`, `@owlkei/sdk/devtools`). It runs on the
 WebSocket protocol [`owlkei.v1`](../../ws/v1/README.md) unchanged: this file only adds the endpoint,
 the pairing, the topics and what their messages hold. The server's source of truth is design 0044
-of Owlkei Go (sections T, G, V, S and L); this file is its transcription, and a change to it starts
-there.
+of Owlkei Go (sections T, G, V, S and L) and, for the metrics, design 0045 (sections H, W, N and Q);
+this file is their transcription, and a change to it starts there.
 
-Rule numbers are the design's (T token, G gate, V protocol, S snapshot and actions, L streams), so
-a test or a bug report can cite them. Gaps in the numbering are rules that concern only the server.
+Rule numbers are the designs' (T token, G gate, V protocol, S snapshot and actions, L streams, H
+HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics), so a test or a
+bug report can cite them. Gaps in the numbering are rules that concern only the server.
 
 - [Pairing](#pairing)
 - [Endpoint and gate](#endpoint-and-gate)
 - [Protocol](#protocol)
 - [Snapshot and actions](#snapshot-and-actions)
 - [Streams](#streams)
+- [Metrics](#metrics)
 - [Clients](#clients)
 - [Test vectors](#test-vectors)
 - [Conformance app](#conformance-app)
@@ -79,6 +81,8 @@ down the endpoint answers 503 with `Connection: close`.
   | `snapshot` | `ack`; then change events (S7) | reads a section (S1-S5) |
   | `requests`, `errors`, `jobs`, `storage`, `connections` | `ack`; then the stream's events ([Streams](#streams)) | reads the ring (V7) |
   | `run-job` | `ack`; no event | runs a job (S8) |
+  | `metrics` | `ack`; then one event per tick (Q4) | reads a window of the app's series (Q2, Q3) |
+  | `metrics-routes` | `ack`; no event | reads a window per route (Q5, Q6) |
 
   Any other topic answers 404. A connection subscribes before it publishes (409 `Not subscribed`
   otherwise), as on any `owlkei.v1` topic.
@@ -90,7 +94,8 @@ down the endpoint answers 503 with `Connection: close`.
   ```json
   {"protocol":1,"owlkei":"v0.9.0","go":"go1.27","module":"github.com/acme/shop","pid":4242,
    "started_at":"2026-11-27T10:15:02Z",
-   "topics":["snapshot","requests","errors","jobs","storage","connections","run-job"],
+   "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
+             "metrics-routes"],
    "sections":["pre_route","controller","modules","wiring","jobs"]}
   ```
   `owlkei` and `module` are empty when the build does not record them; `sections` lists the
@@ -119,7 +124,8 @@ The rings hold, at most: `requests` 256 events or 512 KiB, `errors` 128 or 512 K
 128 KiB, `storage` 128 or 128 KiB, `connections` 128 or 64 KiB; the oldest is dropped first. When
 collection stops the rings are emptied; `seq` keeps counting. Each stream stores at most 50 events
 per second (burst 100): an event over the rate is dropped and the next stored one carries
-`"skipped": <count>`.
+`"skipped": <count>`. Metrics ([Metrics](#metrics)) are the exception: they are collected for the
+life of the app process, whether or not a client is attached.
 
 ## Snapshot and actions
 
@@ -240,6 +246,155 @@ milliseconds), and `skipped` when events were dropped before it. Durations are w
   write are `error`, `panic` and `stack` (the application's own words, as its log prints them) and
   `statement` (source text). A client shows them as text, never as markup.
 
+## Metrics
+
+Counts of the app's work over time, kept in memory for the life of the app process: a client that
+pairs hours after the start reads what happened meanwhile. Times are whole Unix seconds (`…_s`),
+durations whole microseconds (`…_us`), sizes bytes (`…_bytes`).
+
+### The HTTP series
+
+- **H1. Series.** `total` (every counted request), one series per registered route, `unmatched`
+  and `other`. Every counted request is in `total` and in exactly one of the others. Counted: every
+  HTTP request of the app that ends, except a handshake that upgraded (101) and the devtools' own
+  requests. WebSocket messages and job runs are not series (W3 counts the WebSocket).
+- **H2. Routes.** The registered routes are fixed when the app starts: the app's routes (pages,
+  `SERVE_` routes, redirects, `/assets/*`) in the order of the `controller` section, the WebSocket
+  path as `GET`, then the `public/` files. A route is its method and its pattern
+  (`/notes/{id}`); the versions of one route share a series. The first 1,024 keys have a series;
+  `routes_untracked` counts the keys left out, whose requests count in `other`.
+- **H3. Attribution.** A request that matched no route (a stage's own answer, 404, 405, 410, a
+  refused path, any method token) counts in `unmatched`; a matched one in its route's series, with
+  `HEAD` counted on `GET`; a key with no series in `other`. A request never creates a series.
+- **H4. Status class.** 300 to 399: `3xx`; 400 to 499: `4xx`; 500 and above: `5xx`; below 300:
+  `2xx`.
+- **H5. Histogram.** 16 buckets: bucket `i` (0 to 14) counts the requests whose duration is at most
+  `bounds_us[i]` and more than the bound before it; bucket 15 those over 5 s. The bounds are 100,
+  250, 500, 1,000, 2,500, 5,000, 10,000, 25,000, 50,000, 100,000, 250,000, 500,000, 1,000,000,
+  2,500,000 and 5,000,000 µs.
+- **H6. `sum_us`.** The sum of the durations of the slot's requests, truncated once per slot.
+- **H7. Stage times.** `stages_us[i]` sums, for the slot's requests, the spans (L1) of the stage
+  `stages[i]`: `pre-route`, `middleware`, `guard`, `pre_interceptor`, `pipe`, `handler`,
+  `post_interceptor`, `exception_filter`, `render`, `storage`; a `storage` span counts only with
+  `operation` `exec` or `select`. `stages_us[i] / requests` is the mean time per request; storage
+  time lies inside the stage that ran the statement, so the stages need not add up to the
+  duration.
+- **H8.** A unit whose stage spans could not all be kept (more than 4,096 units in flight) is still
+  counted, with the stage times that were kept.
+- **H9.** `handlers` lists the handler names of a route's versions in registration order, at most
+  4, each at most 256 bytes; `route` is at most 1,024 bytes.
+- **H10. No value.** `method`, `route` and `handlers` are the app's own registered text. No
+  document or event holds a path, a path value, a query, a header, a method token a client sent,
+  an address, or a request, trace or user ID.
+
+### Runtime and WebSocket points
+
+- **W1. Runtime.** Every tick samples the process once:
+
+  | Member | Value of a slot |
+  |---|---|
+  | `cpu_us` | the CPU time (user and system) the process used during the slot |
+  | `heap_bytes` | the last sample: bytes of heap objects |
+  | `memory_bytes` | the last sample: memory the Go runtime holds from the system |
+  | `goroutines` | the last sample |
+  | `gc_count` | GC cycles ended during the slot |
+  | `gc_pause_us` | their stop-the-world pause time |
+  | `gc_pause_max_us` | the longest single pause among them (0 without a cycle) |
+- **W2.** `cpu_us` is absent everywhere on a platform that gives no CPU time. `cpus` is the number
+  of CPUs the app may use: CPU percent is `cpu_us / (step_s × 10,000)`, at most `cpus × 100`.
+- **W3. WebSocket.** Only for an app with a WebSocket endpoint; otherwise `ws` is absent
+  everywhere. `open` is the last sample of open connections; `opened`, `closed`, `refused` are the
+  handshakes that upgraded, the connections closed and the handshakes refused during the slot;
+  `subscribe`, `publish`, `unsubscribe`, `ping` the messages of each kind; `2xx`, `4xx`, `5xx` the
+  answers by class; `published`, `delivered` the publish calls and the frames queued to
+  connections. The devtools' own connections are never counted.
+
+### Slots and windows
+
+- **N1. Slots.** A slot is named by its start, a multiple of its step. A tick runs every 10 s, on
+  the wall clock's multiples of 10 s, and seals the 10 s slot that just ended. A tick whose slot is
+  not after the newest sealed one (a clock set back) adds to the newest slot. Slots no tick sealed
+  (the machine slept) hold nothing and are not listed.
+- **N2. Rings.** `total`, the runtime and the WebSocket points keep 90 slots of 10 s and 360 slots
+  of 1 min; a route, `unmatched` and `other` keep 15 slots of 1 min and 36 slots of 10 min.
+- **N3. Longer slots.** A count, a sum, `cpu_us`, `gc_count`, `gc_pause_us` is the sum of the
+  slot's ticks; `heap_bytes`, `memory_bytes`, `goroutines`, `open` the last tick's;
+  `gc_pause_max_us` the largest.
+- **N4. Windows of the app's series.** `now_s` is the end of the newest sealed 10 s slot (0 before
+  the first tick). `5m` and `15m` are the sealed 10 s slots that start at or after `now_s - 300`
+  and `now_s - 900` (`step_s` 10, at most 30 and 90 points); `1h` and `6h` the newest 60 and 360
+  slots of 1 min (`step_s` 60); the newest of those covers `now_s - at_s` seconds.
+- **N5. Windows of the routes.** Whole slots: `5m` and `15m` the newest 5 and 15 slots of 1 min,
+  `1h` and `6h` the newest 6 and 36 slots of 10 min, the one being filled included. `from_s` is
+  the start of the oldest slot, or `since_s` when that is later; `seconds` is `now_s - from_s`.
+  `total` is the app's series over the same slots, so a route's share of it is exact.
+- **N7.** History lives in memory: after a restart every series is empty and `since_s`, the
+  start, is new.
+
+### The topics
+
+- **Q1.** `metrics` and `metrics-routes` (V3). A connection subscribes before it publishes (409).
+- **Q2. `metrics`, `publish`.** `data` is `{"window": <w>, "after_s": <n>}`: `window` required, one
+  of `5m`, `15m`, `1h`, `6h`; `after_s` optional, 0 or more, default 0. The reply:
+  ```json
+  {"schema":1,"window":"15m","step_s":10,"now_s":1795947310,"since_s":1795940531,"cpus":8,
+   "bounds_us":[100,250,500,1000,2500,5000,10000,25000,50000,100000,250000,500000,1000000,2500000,5000000],
+   "stages":["pre-route","middleware","guard","pre_interceptor","pipe","handler","post_interceptor","exception_filter","render","storage"],
+   "at_s":[1795947290,1795947300],
+   "http":{"2xx":[41,38],"3xx":[0,1],"4xx":[2,0],"5xx":[0,0],"sum_us":[88210,70114],
+           "buckets":[[3,20,12,5,2,1,0,0,0,0,0,0,0,0,0,0],[2,19,11,6,1,0,0,0,0,0,0,0,0,0,0,0]],
+           "stages_us":[[0,0,610,0,940,71200,0,0,0,52100],[0,0,570,0,880,55900,0,0,0,40300]]},
+   "runtime":{"cpu_us":[182000,164000],"heap_bytes":[18234568,18301224],"memory_bytes":[41234432,41234432],
+              "goroutines":[14,14],"gc_count":[1,0],"gc_pause_us":[212,0],"gc_pause_max_us":[212,0]},
+   "ws":{"open":[2,2],"opened":[0,0],"closed":[0,0],"refused":[0,0],"subscribe":[0,0],"publish":[12,9],
+         "unsubscribe":[0,0],"ping":[1,1],"2xx":[12,9],"4xx":[0,0],"5xx":[0,0],"published":[12,9],"delivered":[24,18]},
+   "more":false}
+  ```
+  Every array under `http`, `runtime` and `ws` has one entry per entry of `at_s`, oldest first;
+  `buckets` and `stages_us` hold one inner array per point (16 and 10 numbers). Two neighbors of
+  `at_s` further apart than `step_s` are a time without a tick (N1). Before the first tick `now_s`
+  is 0 and every array is empty.
+- **Q3. Paging.** The reply holds the points whose `at_s` is greater than `after_s`, oldest first,
+  as many as fit V4, at least one when one exists; `more` tells that newer points were left out,
+  and the client asks again with `after_s` set to the last `at_s` it received.
+- **Q4. `metrics`, events.** After each tick, a subscribed connection receives the slot the tick
+  sealed, as scalars, also when the slot had no request:
+  ```json
+  {"schema":1,"at_s":1795947300,"step_s":10,
+   "http":{"2xx":38,"3xx":1,"4xx":0,"5xx":0,"sum_us":70114,
+           "buckets":[2,19,11,6,1,0,0,0,0,0,0,0,0,0,0,0],"stages_us":[0,0,570,0,880,55900,0,0,0,40300]},
+   "runtime":{"cpu_us":164000,"heap_bytes":18301224,"memory_bytes":41234432,"goroutines":14,
+              "gc_count":0,"gc_pause_us":0,"gc_pause_max_us":0},
+   "ws":{"open":2,"opened":0,"closed":0,"refused":0,"subscribe":0,"publish":9,"unsubscribe":0,"ping":1,
+         "2xx":9,"4xx":0,"5xx":0,"published":9,"delivered":18}}
+  ```
+  It is not a stream: no `seq`, no ring, no `skipped`, no rate. A tick that sealed no new slot
+  sends the newest slot again with its new values. A client that missed events reads the window
+  again with `after_s`.
+- **Q5. `metrics-routes`, `publish`.** `data` is `{"window": <w>, "offset": <n>, "limit": <n>}`:
+  `window` as in Q2; `offset` optional, 0 or more, default 0; `limit` optional, 1 to 200, default
+  100. The reply:
+  ```json
+  {"schema":1,"window":"1h","now_s":1795947310,"from_s":1795944000,"since_s":1795940531,"seconds":3310,
+   "bounds_us":[…],"stages":[…],
+   "total":{"2xx":1795,"3xx":12,"4xx":30,"5xx":3,"sum_us":3937600,"buckets":[…16],"stages_us":[…10]},
+   "unmatched":{"2xx":0,"3xx":0,"4xx":9,"5xx":0,"sum_us":410,"buckets":[…16],"stages_us":[…10]},
+   "other":{"2xx":0,"3xx":0,"4xx":0,"5xx":0,"sum_us":0,"buckets":[…16],"stages_us":[…10]},
+   "routes":[{"method":"GET","route":"/notes/{id}","handlers":["NoteController.READ_notes_BY_id"],
+              "2xx":120,"3xx":0,"4xx":3,"5xx":1,"sum_us":183000,"buckets":[…16],"stages_us":[…10]}],
+   "routes_untracked":0,"next":0}
+  ```
+  `routes` holds the registered routes with at least one request in the window, in the order of
+  H2.
+- **Q6. Paging.** `offset` is a position in the order of H2. The reply scans from it and holds at
+  most `limit` rows, and as many as fit V4; `next` is the position to continue from, 0 when the
+  scan reached the end. `total`, `unmatched`, `other` and `routes_untracked` are in every page.
+- **Q7. Validation** (V6). A missing or unknown `window`, a negative `after_s` or `offset`, a
+  `limit` outside 1 to 200: `error` 422 with `fields` naming the member (rules `required`,
+  `oneof`, `min`, `max`), never the value sent.
+- **Q8. Limits.** A reply's `data` is at most 49,152 bytes, an event's at most 8,192 bytes, with
+  every counter at its largest value too.
+
 ## Clients
 
 What every client of this repository does with the rules above:
@@ -255,6 +410,8 @@ What every client of this repository does with the rules above:
 - After a reconnect it subscribes again and reads each stream's ring from the last `seq` it
   delivered (V9). A ring whose `last` is lower than that `seq` belongs to a restarted app: the
   client reads it from the start.
+- It reads a metrics window by following `more` with `after_s` (Q3), and a route table by
+  following `next` (Q6), and joins the pages; after a reconnect it subscribes to `metrics` again.
 
 ## Test vectors
 
@@ -276,7 +433,7 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 |---|---|
 | one job, `tick` (`SCHEDULE_EVERY_1_HOUR_tick`), that returns at once | `run-job` `started`, a `jobs` `run` event, a `snapshot` change of `jobs` |
 | `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal` |
-| `POST /session/login` | a `requests` event with `route` `/session/login` |
+| `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
 | 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks |
 | no storage module, no render, no HTTP client | the sections `storage`, `render`, `httpclient` are `null`; the `storage` ring is empty |
 | its WebSocket endpoint `/ws` | `connections` `open` and `close` |
