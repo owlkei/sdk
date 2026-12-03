@@ -574,3 +574,27 @@ func TestDelayFor_BudgetCloseWaitsAtLeastOneSecond(t *testing.T) {
 		t.Error(test.DiffMessage(got, want, "V15: after 1013 the client waits a jittered backoff of at least 1s"))
 	}
 }
+
+func TestAttemptAfter_KeepsTheBackoffForAShortConnection(t *testing.T) {
+	got := []int{attemptAfter(3, 0), attemptAfter(3, 29*time.Second)}
+	want := []int{3, 3}
+	if !reflect.DeepEqual(got, want) {
+		t.Error(test.DiffMessage(got, want, "V17: a connection that opens then closes at once keeps backing off"))
+	}
+}
+
+func TestAttemptAfter_ResetsAfterAStableConnection(t *testing.T) {
+	got := []int{attemptAfter(3, 30*time.Second), attemptAfter(3, time.Hour)}
+	want := []int{0, 0}
+	if !reflect.DeepEqual(got, want) {
+		t.Error(test.DiffMessage(got, want, "V17: the backoff starts over after a connection stayed open 30s"))
+	}
+}
+
+func TestSubscribeRetryWait_FloorsAZeroRetryAfter(t *testing.T) {
+	got := []time.Duration{subscribeRetryWait(0), subscribeRetryWait(-1), subscribeRetryWait(2)}
+	want := []time.Duration{time.Second, time.Second, 2 * time.Second}
+	if !reflect.DeepEqual(got, want) {
+		t.Error(test.DiffMessage(got, want, "V17: a 503 is sent again after retryAfter, at least 1s"))
+	}
+}

@@ -186,6 +186,25 @@ describe("subscribe", () => {
     await done;
   });
 
+  it.each([0, 0.001])(
+    "sends a subscribe refused with a 503 and retryAfter %s again after one second, never at once",
+    async (retryAfter) => {
+      const { client, socket } = open();
+      const done = client.subscribe("echo", vi.fn());
+      await settle();
+      socket.receiveJSON(busy("1", retryAfter));
+      await settle();
+      vi.advanceTimersByTime(999);
+      await settle();
+      expect(socket.sentJSON()).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      await settle();
+      expect(socket.lastJSON()).toEqual({ type: "subscribe", id: "2", topic: "echo" });
+      socket.receiveJSON({ type: "ack", id: "2", requestId: "0123456789abcdef" });
+      await done;
+    },
+  );
+
   it("rejects with the 503 when the next try would end after the request timeout", async () => {
     const { client, socket } = open({ requestTimeoutMs: 3000 });
     const done = client.subscribe("pending", vi.fn());
@@ -466,6 +485,36 @@ describe("reconnect", () => {
       FakeSocket.last().drop(1006);
     }
     expect(delays).toEqual([999, 1998, 3996, 4995, 4995]);
+  });
+
+  it("backs off over connections that open then close at once", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.999);
+    const { client, socket } = open({ backoff: { minMs: 1000, maxMs: 30_000 } });
+    const delays: number[] = [];
+    client.on("reconnecting", (delay) => delays.push(delay));
+    socket.drop(1001);
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(delays.at(-1) ?? 0);
+      FakeSocket.last().open();
+      vi.advanceTimersByTime(29_999);
+      FakeSocket.last().drop(1001);
+    }
+    expect(delays).toEqual([999, 1998, 3996, 7992]);
+  });
+
+  it("starts the backoff over after a connection stayed open for 30 s", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.999);
+    const { client, socket } = open({ backoff: { minMs: 1000, maxMs: 30_000 } });
+    const delays: number[] = [];
+    client.on("reconnecting", (delay) => delays.push(delay));
+    socket.drop(1001);
+    vi.advanceTimersByTime(999);
+    FakeSocket.last().drop(1006);
+    vi.advanceTimersByTime(1998);
+    FakeSocket.last().open();
+    vi.advanceTimersByTime(30_000);
+    FakeSocket.last().drop(1001);
+    expect(delays).toEqual([999, 1998, 999]);
   });
 
   it("reconnects at once, with jitter, when the connection reached its lifetime", () => {

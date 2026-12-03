@@ -13,6 +13,7 @@ const (
 	codeTooSlow  = 4429
 	codeBusy     = 503
 	retryFloor   = time.Second
+	stableAfter  = 30 * time.Second
 )
 
 type plan struct {
@@ -49,6 +50,13 @@ func delayFor(p plan, attempt int, minWait, maxWait time.Duration, random func()
 		}
 	}
 	return p.floor + time.Duration(random()*float64(max(0, ceiling-p.floor)))
+}
+
+func attemptAfter(attempt int, openFor time.Duration) int {
+	if openFor >= stableAfter {
+		return 0
+	}
+	return attempt
 }
 
 func subscribeRetryWait(retryAfter int) time.Duration {
