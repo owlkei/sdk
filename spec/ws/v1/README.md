@@ -155,11 +155,14 @@ Rule numbers (V1-V21) are the design's, so a test or a bug report can cite them.
   client. After a reconnect the client subscribes again, then reads what it missed over REST and
   drops duplicates by the application's own identifiers.
 - **V17. Reconnect.** Exponential backoff with full jitter, from 1 s to 30 s; a `retryAfter` or the
-  table of V15 overrides it. Pending promises fail with a typed connection error. A `503` `error` to
-  a `subscribe` (the server is busy, a part of it is still starting, or its memory budget is full)
-  means: send the same subscribe again, on the same connection, after `retryAfter` seconds, or 1 s
-  without it (design 0027 Amendment 3 › K3). A client stops when the wait would end after its request
-  timeout, and the caller gets the last 503. A client never sends a `publish` again by itself.
+  table of V15 overrides it. The backoff starts over only after a connection stayed open 30 s, so a
+  server that accepts then closes at once (a deploy) is reached with a growing, jittered wait.
+  Pending promises fail with a typed connection error. A `503` `error` to a `subscribe` (the server
+  is busy, a part of it is still starting, or its memory budget is full) means: send the same
+  subscribe again, on the same connection, after `retryAfter` seconds, at least 1 s (a `retryAfter`
+  of 0, or none, waits 1 s; design 0027 Amendment 3 › K3). A client stops when the wait would end
+  after its request timeout, and the caller gets the last 503. A client never sends a `publish`
+  again by itself.
 
 ## Compatibility
 

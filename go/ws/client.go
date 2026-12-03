@@ -26,6 +26,7 @@ type Options struct {
 	// IsNoReconnect turns off reconnecting after the connection is lost. Default: false.
 	IsNoReconnect bool
 	// MinBackoff and MaxBackoff bound the exponential backoff with full jitter. Default: 1s and 30s.
+	// The backoff starts over once a connection stayed open 30s.
 	MinBackoff, MaxBackoff time.Duration
 	// RequestTimeout bounds the wait for each answer. Default: 10s.
 	RequestTimeout time.Duration
@@ -408,7 +409,9 @@ func (c *Client) run(conn *websocket.Conn) {
 	defer c.done.Done()
 	attempt := 0
 	for {
+		opened := time.Now()
 		code := c.read(conn)
+		attempt = attemptAfter(attempt, time.Since(opened))
 		c.mu.Lock()
 		c.conn = nil
 		c.open = make(chan struct{})
@@ -453,7 +456,6 @@ func (c *Client) reconnect(p plan, code int, attempt *int) (*websocket.Conn, boo
 			p, code = plan{retry: true, scale: 1}, codeAbnormal
 			continue
 		}
-		*attempt = 0
 		c.setConn(conn)
 		c.done.Add(1)
 		go c.rejoin()

@@ -5,6 +5,9 @@ export const BUSY = 503;
 /** The shortest wait after a 1013 close, and before a subscribe refused with a 503 is sent again. */
 export const RETRY_FLOOR_MS = 1000;
 
+/** How long a connection stays open before the reconnect backoff starts over. */
+export const STABLE_MS = 30_000;
+
 export type Plan =
   | { readonly kind: "stop" }
   | { readonly kind: "retry"; readonly scale: number; readonly floorMs: number };
@@ -42,7 +45,8 @@ export function delayFor(
   return floor + Math.floor(random() * Math.max(0, ceiling - floor));
 }
 
-/** The wait before a subscribe refused with a 503 is sent again: `retryAfter` seconds, else 1 s. */
+/** The wait before a subscribe refused with a 503 is sent again: `retryAfter` seconds, at least 1 s. */
 export function subscribeRetryMs(retryAfter: number | undefined): number {
-  return retryAfter === undefined ? RETRY_FLOOR_MS : retryAfter * 1000;
+  const ms = (retryAfter ?? 0) * 1000;
+  return ms > RETRY_FLOOR_MS ? ms : RETRY_FLOOR_MS;
 }

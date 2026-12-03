@@ -9,7 +9,7 @@ import {
   isBinaryData,
   isTopic,
 } from "./frame.js";
-import { BUSY, LIFETIME, delayFor, planFor, subscribeRetryMs } from "./retry.js";
+import { BUSY, LIFETIME, STABLE_MS, delayFor, planFor, subscribeRetryMs } from "./retry.js";
 
 /** The subprotocol of the wire protocol v1. */
 export const PROTOCOL = "owlkei.v1";
@@ -34,7 +34,10 @@ export type WebSocketConstructor = new (url: string, protocols: string) => WebSo
 export interface ClientOptions {
   /** Reconnect after the connection is lost, as the close code allows. Default: true. */
   readonly reconnect?: boolean;
-  /** Bounds of the exponential backoff with full jitter. Default: 1,000 to 30,000 ms. */
+  /**
+   * Bounds of the exponential backoff with full jitter. Default: 1,000 to 30,000 ms. The backoff
+   * starts over once a connection stayed open 30 s.
+   */
   readonly backoff?: { readonly minMs?: number; readonly maxMs?: number };
   /** Interval of the JSON ping, `false` for none. Default: 25,000 ms. */
   readonly heartbeatMs?: number | false;
@@ -105,6 +108,7 @@ export class Client {
   #lost = false;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
   #idle: ReturnType<typeof setTimeout> | undefined;
+  #stable: ReturnType<typeof setTimeout> | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
   readonly #pending = new Map<string, Pending>();
   readonly #outbox: { readonly id: string | undefined; readonly build: Outgoing }[] = [];
@@ -151,7 +155,7 @@ export class Client {
   /**
    * Subscribes to `topic` and calls `handler` with each event. Resolves on the server's `ack`:
    * every event published after that reaches the handler. A `503` refusal is sent again after its
-   * `retryAfter` (1 s without one) on the same connection, as long as the wait ends within the
+   * `retryAfter` (at least 1 s) on the same connection, as long as the wait ends within the
    * request timeout; any other refusal, or the last `503`, rejects with an `OwlkeiError`.
    */
   async subscribe(topic: string, handler: EventHandler): Promise<Subscription> {
@@ -282,7 +286,6 @@ export class Client {
     socket.onopen = () => {
       if (this.#socket !== socket) return;
       this.#state = "open";
-      this.#attempt = 0;
       this.#startTimers();
       for (const [topic, entry] of this.#topics) {
         if (!entry.joined) continue;
@@ -443,6 +446,9 @@ export class Client {
 
   #startTimers(): void {
     this.#touch();
+    this.#stable = setTimeout(() => {
+      this.#attempt = 0;
+    }, STABLE_MS);
     if (this.#heartbeatMs !== false) {
       this.#heartbeat = setInterval(() => {
         if (this.#state === "open") this.#socket?.send('{"type":"ping"}');
@@ -453,8 +459,10 @@ export class Client {
   #stopTimers(): void {
     clearInterval(this.#heartbeat);
     clearTimeout(this.#idle);
+    clearTimeout(this.#stable);
     this.#heartbeat = undefined;
     this.#idle = undefined;
+    this.#stable = undefined;
   }
 
   #touch(): void {
