@@ -30,8 +30,8 @@ export type SectionName =
   | "contract"
   | "config";
 
-/** A live stream of the app (spec L1-L5). */
-export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections";
+/** A live stream of the app (spec L1-L5, L7). */
+export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections" | "logs";
 
 /** The app's answer to `GET /_owlkei/devtools` (spec V5). */
 export interface Hello {
@@ -54,13 +54,33 @@ export interface StreamEvent {
   readonly [member: string]: unknown;
 }
 
+/** The level of a log record (spec L7). */
+export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
+
+/**
+ * A record the app's logger wrote (spec L7). `name` and `fields` hold the application's own text:
+ * show them as text, never as markup.
+ */
+export interface LogEvent extends StreamEvent {
+  readonly level: LogLevel;
+  readonly name?: string;
+  readonly id?: string;
+  readonly trace_id?: string;
+  readonly route?: string;
+  readonly handler?: string;
+  readonly fields?: Readonly<Record<string, unknown>>;
+  readonly fields_dropped?: number;
+}
+
 /** A read of a stream's ring (spec V7): `first > after + 1` means events were lost. */
-export interface Recent {
+export interface Recent<Event extends StreamEvent = StreamEvent> {
   readonly schema: number;
   readonly first: number;
   readonly last: number;
-  readonly events: readonly StreamEvent[];
+  readonly events: readonly Event[];
   readonly more: boolean;
+  /** `logs` only: the lowest level the app's logger writes, `none` when it can't be followed. */
+  readonly logger_level?: LogLevel | "none";
 }
 
 /** The answer to `runJob` (spec S8); `run_id` is present only with `started`. */
@@ -303,11 +323,20 @@ export interface Devtools {
    * last `seq` received, so nothing the ring still holds is missed.
    */
   stream(
+    name: "logs",
+    handler: (event: LogEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  stream(
     name: StreamName,
     handler: (event: StreamEvent) => void,
     options?: { readonly recent?: number },
   ): Promise<Subscription>;
   /** Reads a stream's ring: the events after `after` (default 0), at most `limit` (1 to 100). */
+  recent(
+    name: "logs",
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent<LogEvent>>;
   recent(
     name: StreamName,
     options?: { readonly after?: number; readonly limit?: number },
@@ -418,15 +447,25 @@ class DevtoolsClient implements Devtools {
     });
   }
 
-  async stream(
+  stream(
+    name: "logs",
+    handler: (event: LogEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  stream(
     name: StreamName,
     handler: (event: StreamEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  async stream(
+    name: StreamName,
+    handler: (event: LogEvent) => void,
     options: { readonly recent?: number } = {},
   ): Promise<Subscription> {
     const recent = options.recent ?? 0;
     const s: Stream = {
       name,
-      handler,
+      handler: handler as (event: StreamEvent) => void,
       onEvent: (data) => {
         const event = asEvent(data);
         if (event === undefined) return;
@@ -461,6 +500,14 @@ class DevtoolsClient implements Devtools {
     };
   }
 
+  recent(
+    name: "logs",
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent<LogEvent>>;
+  recent(
+    name: StreamName,
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent>;
   async recent(
     name: StreamName,
     options: { readonly after?: number; readonly limit?: number } = {},

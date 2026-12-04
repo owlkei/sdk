@@ -8,6 +8,8 @@ import {
   type Contract,
   type Devtools,
   type DevtoolsOptions,
+  type LogEvent,
+  type LogLevel,
   type MetricsPoint,
   type StreamEvent,
 } from "../../src/devtools/index.js";
@@ -264,6 +266,14 @@ describe("section", () => {
   });
 });
 
+function logEvent(
+  seq: number,
+  level: LogLevel,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return ringEvent(seq, { level, name: "Saved", ...extra });
+}
+
 describe("stream", () => {
   it("delivers live events in seq order and once each", async () => {
     const { dt, socket } = open();
@@ -346,6 +356,31 @@ describe("stream", () => {
     ]);
     expect(got).toEqual([40, 1]);
   });
+
+  it("delivers logs typed, in seq order and once each, also after a reconnect (L7)", async () => {
+    const reads: unknown[] = [];
+    const { dt, socket } = open((topic, data) => {
+      reads.push([topic, data]);
+      return ring([logEvent(2, "warn"), logEvent(3, "fatal")], 1, 3);
+    });
+    const got: [number, LogLevel, unknown][] = [];
+    await dt.stream("logs", (e) => got.push([e.seq, e.level, e.fields?.["error"]]));
+    socket.event("logs", logEvent(1, "info"));
+    socket.event("logs", logEvent(2, "error", { fields: { error: "disk full" } }));
+    socket.event("logs", logEvent(2, "error"));
+    socket.drop(1001);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const next = DevtoolsSocket.current();
+    next.open();
+    await drain();
+    expect(next.sentJSON()[0]).toMatchObject({ type: "subscribe", topic: "logs" });
+    expect(reads).toEqual([["logs", { after: 2, limit: 100 }]]);
+    expect(got).toEqual([
+      [1, "info", undefined],
+      [2, "error", "disk full"],
+      [3, "fatal", undefined],
+    ]);
+  });
 });
 
 describe("recent", () => {
@@ -357,6 +392,26 @@ describe("recent", () => {
       ["subscribe", "storage", undefined],
       ["publish", "storage", { after: 2, limit: 5 }],
     ]);
+  });
+});
+
+describe("recent logs", () => {
+  it("reads typed events and the logger's level (V7, L7)", async () => {
+    const event = logEvent(3, "warn", { name: "StorageSlow", fields_dropped: 2 });
+    const reply = { schema: 1, first: 1, last: 3, events: [event], more: false };
+    const { dt, socket } = open(() => ({ reply: { ...reply, logger_level: "info" } }));
+    const r = await dt.recent("logs", { after: 2 });
+    expect(r).toEqual({ ...reply, logger_level: "info" });
+    const events: readonly LogEvent[] = r.events;
+    const level: LogLevel | "none" | undefined = r.logger_level;
+    const levels: LogLevel[] = r.events.map((e) => e.level);
+    expect([events[0]?.name, events[0]?.fields_dropped, level, levels]).toEqual([
+      "StorageSlow",
+      2,
+      "info",
+      ["warn"],
+    ]);
+    expect(socket.published("logs").map((m) => m["data"])).toEqual([{ after: 2 }]);
   });
 });
 

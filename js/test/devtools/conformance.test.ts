@@ -5,6 +5,7 @@ import {
   connect,
   type ContractRoute,
   type Devtools,
+  type LogEvent,
   type MetricsPoint,
   type SectionName,
   type StreamEvent,
@@ -90,7 +91,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(15);
+      expect(vectors.length).toBeGreaterThanOrEqual(16);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -114,6 +115,7 @@ describe.skipIf(app === undefined)(
         "run-job",
         "metrics",
         "metrics-routes",
+        "logs",
       ]);
       expect(hello.sections).toContain("jobs");
       expect(hello.sections.slice(-2)).toEqual(["contract", "config"]);
@@ -210,6 +212,32 @@ describe.skipIf(app === undefined)(
         expect(refusal).toMatchObject({ kind: "refusal", id: failure["id"], code: 500 });
         expect(refusal.seq).toBeGreaterThan(failure.seq);
       } finally {
+        await errors.stop();
+      }
+    });
+
+    it("streams the record of GET /boom on logs, with the id of its errors event (L7)", async () => {
+      const errors = await watch(dt, "errors", (e) => e["kind"] === "error");
+      const logs = inbox<LogEvent>((e) => e.name === "UnhandledError");
+      const sub = await dt.stream("logs", logs.handler);
+      try {
+        expect((await fetch(`${origin}/boom`)).status).toBe(500);
+        const failure = await errors.next("errors: error");
+        const record = await logs.next("logs: UnhandledError");
+        expect(record).toMatchObject({
+          schema: 1,
+          level: "error",
+          route: "/boom",
+          handler: failure["handler"],
+          id: failure["id"],
+          trace_id: failure["trace_id"],
+          fields: { error: "conformance: GET /boom fails on purpose" },
+        });
+        const ring = await dt.recent("logs", { after: record.seq - 1, limit: 1 });
+        expect(ring.events).toEqual([record]);
+        expect(ring.logger_level).toBe("info");
+      } finally {
+        await sub.unsubscribe();
         await errors.stop();
       }
     });

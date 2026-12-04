@@ -8,6 +8,8 @@ export {
   type DevtoolsOptions,
   type DevtoolsWebSocketConstructor,
   type Hello,
+  type LogEvent,
+  type LogLevel,
   type MetricCounts,
   type MetricsPoint,
   type MetricsSeries,

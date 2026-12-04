@@ -81,7 +81,7 @@ down the endpoint answers 503 with `Connection: close`.
   | Topic | `subscribe` | `publish` |
   |---|---|---|
   | `snapshot` | `ack`; then change events (S7) | reads a section (S1-S5) |
-  | `requests`, `errors`, `jobs`, `storage`, `connections` | `ack`; then the stream's events ([Streams](#streams)) | reads the ring (V7) |
+  | `requests`, `errors`, `jobs`, `storage`, `connections`, `logs` | `ack`; then the stream's events ([Streams](#streams)) | reads the ring (V7) |
   | `run-job` | `ack`; no event | runs a job (S8) |
   | `metrics` | `ack`; then one event per tick (Q4) | reads a window of the app's series (Q2, Q3) |
   | `metrics-routes` | `ack`; no event | reads a window per route (Q5, Q6) |
@@ -97,7 +97,7 @@ down the endpoint answers 503 with `Connection: close`.
   {"protocol":1,"owlkei":"v0.9.0","go":"go1.27","module":"github.com/acme/shop","pid":4242,
    "started_at":"2026-11-27T10:15:02Z",
    "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
-             "metrics-routes"],
+             "metrics-routes","logs"],
    "sections":["pre_route","controller","modules","wiring","jobs","contract","config"]}
   ```
   `owlkei` and `module` are empty when the build does not record them; `sections` lists the
@@ -112,7 +112,9 @@ down the endpoint answers 503 with `Connection: close`.
   `events` are the ring's events with `seq` greater than `after`, oldest first, at most `limit`,
   and as many as fit V4; `more` tells that some were left out; `first` and `last` are the lowest
   and highest `seq` the ring holds (both 0 for an empty ring). `first > after + 1` means events
-  were lost.
+  were lost. The reply of `logs` has one more member, `logger_level`: the lowest level the app's
+  logger writes (`debug`, `info`, `warn`, `error` or `fatal`), or `none` when the app uses a logger
+  the devtools can't follow; its `logs` stream is then always empty.
 - **V8. Order.** The events of one stream reach a connection in `seq` order. `seq` starts at 1 per
   stream and grows by 1 per stored event for the life of the app process. A client that subscribes
   and then reads the ring drops the events it already has, by `seq`.
@@ -123,7 +125,7 @@ down the endpoint answers 503 with `Connection: close`.
 Events are collected only while a client is attached (a devtools connection is open, or an MCP
 session is live) and for 30 s after the last one left; a unit that began before is not collected.
 The rings hold, at most: `requests` 256 events or 512 KiB, `errors` 128 or 512 KiB, `jobs` 64 or
-128 KiB, `storage` 128 or 128 KiB, `connections` 128 or 64 KiB; the oldest is dropped first. When
+128 KiB, `storage` 128 or 128 KiB, `connections` 128 or 64 KiB, `logs` 512 or 512 KiB; the oldest is dropped first. When
 collection stops the rings are emptied; `seq` keeps counting. Each stream stores at most 50 events
 per second (burst 100): an event over the rate is dropped and the next stored one carries
 `"skipped": <count>`. Metrics ([Metrics](#metrics)) are the exception: they are collected for the
@@ -174,8 +176,8 @@ life of the app process, whether or not a client is attached.
 
 ## Streams
 
-Common members of every event: `schema` (1), `seq`, `at` (the unit's end, UTC, RFC 3339 with
-milliseconds), and `skipped` when events were dropped before it. Durations are whole microseconds
+Common members of every event: `schema` (1), `seq`, `at` (the unit's end, or the time of a log
+record; UTC, RFC 3339 with milliseconds), and `skipped` when events were dropped before it. Durations are whole microseconds
 (`duration_us`) unless named otherwise. A member without a value is left out.
 
 - **L1. `requests`.** One event per HTTP request and per WebSocket `subscribe`, `publish` or
@@ -245,9 +247,35 @@ milliseconds), and `skipped` when events were dropped before it. Durations are w
   No address, no user, no topic.
 - **L6. No value.** No event holds a path, a concrete topic, a query string, a header, a cookie, a
   body, a form or message value, a parameter value, a statement argument, a row value, a client
-  address, a user ID, a session or an API key. The members holding text the framework did not
-  write are `error`, `panic` and `stack` (the application's own words, as its log prints them) and
-  `statement` (source text). A client shows them as text, never as markup.
+  address, a user ID, a session or an API key, unless the application wrote it into one of the
+  members holding text the framework did not write: `error`, `panic` and `stack`, the `name` and
+  `fields` of a `logs` event (the application's own words, as its log prints them) and `statement`
+  (source text). A client shows them as text, never as markup.
+- **L7. `logs`.** One event per record the app's logger writes, at or above the logger's level. The
+  access log's lines are not in the stream (`requests` is their devtools form), nor are the
+  devtools' own records. A client filters by `level`; the stream itself has no filter.
+
+  | Member | Value |
+  |---|---|
+  | `level` | `debug`, `info`, `warn`, `error` or `fatal` |
+  | `name` | the record's message: the record's name for the framework's records (`UnhandledError`), the application's text for its own; at most 256 bytes |
+  | `id`, `trace_id` | the request ID and the trace ID of the unit that logged; `id` equals the `id` of the unit's `requests` and `errors` events |
+  | `route`, `handler` | the matched pattern (`/notes/{id}`, a topic pattern, a job name), never a path, and the handler |
+  | `fields` | an object: the record's other fields in the line's order, with the values the JSON log line has after masking (a masked one reads `[REDACTED]`); a text over 2,048 bytes is cut and ends with `[TRUNCATED]` |
+  | `fields_dropped` | fields left out: the last ones of a `fields` over 6,144 bytes, or all of them when the event would pass 8,192 bytes |
+
+  `id`, `trace_id`, `route` and `handler` are at most 512 bytes each. Control and bidirectional
+  control characters are always `\u` escapes. `seq` orders the stream; the `at` of two records
+  written at once may differ from that order. The last 50 events of the burst are kept for `warn`,
+  `error` and `fatal`: a flood of `debug` and `info` records is dropped first, and counted in
+  `skipped`.
+
+  ```json
+  {"schema":1,"seq":1042,"at":"2026-12-04T10:15:02.123Z","level":"error","name":"UnhandledError",
+   "id":"9f86d081884c7d65","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736",
+   "route":"/notes/{id}","handler":"NoteController.READ_notes_BY_id",
+   "fields":{"method":"GET","error":"sql: no rows in result set"}}
+  ```
 
 ## Metrics
 
@@ -667,7 +695,7 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 | What | Used by |
 |---|---|
 | one job, `tick` (`SCHEDULE_EVERY_1_HOUR_tick`), that returns at once | `run-job` `started`, a `jobs` `run` event, a `snapshot` change of `jobs` |
-| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `contract` entry with a 500 row and the error's type |
+| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `logs` event `UnhandledError` with the same `id`; a `contract` entry with a 500 row and the error's type |
 | `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted` |
 | `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
 | 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks; `contract` entries with `operation` `REDIRECT` |
