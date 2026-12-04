@@ -1,5 +1,9 @@
 export {
   connect,
+  type Config,
+  type Contract,
+  type ContractAnswer,
+  type ContractRoute,
   type Devtools,
   type DevtoolsOptions,
   type DevtoolsWebSocketConstructor,
@@ -13,6 +17,9 @@ export {
   type RouteMetricsRow,
   type RunJob,
   type SectionName,
+  type SecurityCheck,
+  type SeenAnswer,
+  type SeenError,
   type StreamEvent,
   type StreamName,
 } from "./devtools.js";

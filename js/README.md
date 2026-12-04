@@ -78,6 +78,8 @@ history.replaceState(null, "", location.pathname); // the token leaves the addre
 const dt = connect(pairing);
 const hello = await dt.hello(); // a wrong token rejects with an OwlkeiError, code 401
 const routes = await dt.section("controller"); // the chunks joined, then parsed once
+const contract = await dt.section("contract"); // typed: the answers each route can give, and gave
+const config = await dt.section("config"); // typed: the configuration the app runs with
 
 await dt.stream("errors", (e) => show(e), { recent: 20 }); // the ring's newest 20, then live
 await dt.onChange((section, value) => update(section, value));
@@ -97,7 +99,7 @@ In a page without a bundler: `<script src="owlkei.devtools.min.js"></script>` de
 | `parsePairing(link)`                   | reads `{ app, token }` from the link, its fragment or the fragment without `#`; a `TypeError` (without the token) for a missing member, a malformed token, or an `app` not on `localhost`, `127.0.0.1`, `[::1]` |
 | `connect({ app?, token, ...options })` | opens `/_owlkei/devtools`, offering `owlkei.v1` and `owlkei.bearer.<token>`; `app` defaults to `http://localhost:3000`; the options are the `Client`'s                                                          |
 | `dt.hello()`                           | `GET /_owlkei/devtools` with `Authorization: Bearer <token>`: `protocol`, `owlkei`, `go`, `module`, `pid`, `started_at`, `topics`, `sections`                                                                   |
-| `dt.section(name)`                     | the section's value (`null` when the app has none); starts again once when the server dropped the kept text (409)                                                                                               |
+| `dt.section(name)`                     | the section's value (`null` when the app has none); starts again once when the server dropped the kept text (409); `contract` and `config` are typed (`Contract`, `Config`)                                     |
 | `dt.onChange(handler)`                 | `handler(section, value)` for each change of `modules`, `wiring`, `jobs`, `ws`; `value` is `undefined` when too large: read the section                                                                         |
 | `dt.stream(name, handler, options?)`   | the events of `requests`, `errors`, `jobs`, `storage` or `connections`, once each in `seq` order; `recent: n` delivers the ring's newest `n` first; after a reconnect it reads the ring from its last `seq`     |
 | `dt.recent(name, options?)`            | one read of a ring: `{ first, last, events, more }`, the events after `after`, at most `limit` (1 to 100)                                                                                                       |

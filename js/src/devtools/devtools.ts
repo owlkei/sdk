@@ -26,7 +26,9 @@ export type SectionName =
   | "auth"
   | "storage"
   | "jobs"
-  | "httpclient";
+  | "httpclient"
+  | "contract"
+  | "config";
 
 /** A live stream of the app (spec L1-L5). */
 export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections";
@@ -142,6 +144,135 @@ export interface RouteMetrics {
   readonly next: number;
 }
 
+/** An answer a route's plan can give (spec AN1): the status, the place it comes from, its name. */
+export interface ContractAnswer {
+  readonly status: number;
+  readonly from: string;
+  readonly by?: string;
+}
+
+/** The requests answered with one status since the app started (spec SN1, SN2, SN9). */
+export interface SeenAnswer {
+  readonly status: number;
+  readonly count: number;
+  readonly is_before_handler?: boolean;
+  readonly is_unpredicted?: boolean;
+}
+
+/** The unhandled errors of one Go type (spec SN7, SN8). */
+export interface SeenError {
+  readonly type: string;
+  readonly count: number;
+}
+
+/** A route of the contract (spec CT3-CT8): `id` is the one of its `controller` component. */
+export interface ContractRoute {
+  readonly id: string;
+  readonly method: string;
+  readonly route: string;
+  readonly version?: string;
+  readonly handler: string;
+  readonly operation: string;
+  readonly state: string;
+  readonly answers: readonly ContractAnswer[];
+  readonly answers_cut?: number;
+  readonly seen: readonly SeenAnswer[];
+  readonly seen_other?: number;
+  readonly errors?: readonly SeenError[];
+  readonly errors_other?: number;
+  readonly panics?: number;
+  readonly is_untracked?: boolean;
+}
+
+/** The `contract` section: the answers each route can give, and those it gave (spec CT3). */
+export interface Contract {
+  readonly since_s: number;
+  readonly app: {
+    readonly answers: readonly ContractAnswer[];
+    readonly seen: readonly SeenAnswer[];
+  };
+  readonly routes: readonly ContractRoute[];
+  readonly routes_untracked?: number;
+  readonly routes_cut?: number;
+}
+
+type Group<Values, Off extends string = "off"> =
+  { readonly state: Off } | ({ readonly state: "on" } & Readonly<Values>);
+
+/** The result of the app's `SecurityCheck` (spec CK2). */
+export interface SecurityCheck {
+  readonly missing: readonly string[];
+  readonly unguarded: readonly string[];
+  readonly unguarded_subscribe: readonly string[];
+  readonly module_guards: readonly string[];
+  readonly version_guards: readonly string[];
+  readonly is_cut: boolean;
+}
+
+/** The `config` section: the configuration the app runs with (spec CF2, CF3). */
+export interface Config {
+  readonly app: {
+    readonly startup_timeout_ms: number;
+    readonly is_access_log: boolean;
+    readonly is_devtool: boolean;
+    readonly is_devtool_remote: boolean;
+  };
+  readonly server: {
+    readonly port: number;
+    readonly shutdown_timeout_ms: number;
+    readonly is_h2c: boolean;
+    readonly tls: Group<{ source: string; min_version: string }>;
+    readonly read_header_timeout_ms: number;
+    readonly read_timeout_ms: number;
+    readonly write_timeout_ms: number;
+    readonly idle_timeout_ms: number;
+    readonly max_header_bytes: number;
+    readonly max_connections: number;
+    readonly max_connections_per_address: number;
+    readonly max_connections_source: string;
+  };
+  readonly http: {
+    readonly max_body_bytes: number;
+    readonly max_input_bytes: number;
+    readonly serve_dirs: readonly string[];
+  };
+  readonly render: Group<{ dir: string; is_reload: boolean; has_layout: boolean }>;
+  readonly ws: Group<{
+    path: string;
+    max_memory: number;
+    max_memory_source: string;
+    max_connections: number;
+    max_connections_source: string;
+    max_connections_per_ip: number;
+    max_memory_per_ip: number;
+    max_lifetime: string;
+  }>;
+  readonly versioning: Group<{ type: string; key: string; default_version: string }>;
+  readonly proxy: Group<{
+    mode: string;
+    trusted: readonly string[];
+    hops: number;
+    header: string;
+    is_host_forwarded: boolean;
+  }>;
+  readonly hosts: readonly string[];
+  readonly origins: readonly string[];
+  readonly load_shed: Group<{ mode: string; max_in_flight: number; max_queue: number }>;
+  readonly https_redirect: Group<{ host: string; port: number }>;
+  readonly headers: Group<{ values: Readonly<Record<string, string>> }, "off" | "disabled">;
+  readonly cors: Group<{
+    allow_methods: readonly string[];
+    allow_headers: readonly string[];
+    expose_headers: readonly string[];
+    max_age_s: number;
+    is_allow_credentials: boolean;
+    is_allow_private_network: boolean;
+  }>;
+  readonly csrf: { readonly state: "on" | "off" | "disabled" };
+  readonly compress: Group<{ min_size_bytes: number }>;
+  readonly security_check: SecurityCheck;
+}
+
 /** Opens the devtools WebSocket with a list of subprotocols; the platform's `WebSocket` does. */
 export type DevtoolsWebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
@@ -161,6 +292,8 @@ export interface Devtools {
   /** Reads the hello over HTTP; a refusal (401 for a wrong token) rejects with an `OwlkeiError`. */
   hello(): Promise<Hello>;
   /** Reads a section, joining its chunks; `null` for a section the app does not have. */
+  section(name: "contract"): Promise<Contract | null>;
+  section(name: "config"): Promise<Config | null>;
   section(name: SectionName): Promise<unknown>;
   /** Calls `handler` with each section's new value (`undefined` when too large to carry). */
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription>;
@@ -264,6 +397,9 @@ class DevtoolsClient implements Devtools {
     return body as unknown as Hello;
   }
 
+  section(name: "contract"): Promise<Contract | null>;
+  section(name: "config"): Promise<Config | null>;
+  section(name: SectionName): Promise<unknown>;
   async section(name: SectionName): Promise<unknown> {
     await this.#ensure("snapshot");
     try {

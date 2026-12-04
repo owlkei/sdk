@@ -4,6 +4,8 @@ import {
   OwlkeiError,
   connect,
   parsePairing,
+  type Config,
+  type Contract,
   type Devtools,
   type DevtoolsOptions,
   type MetricsPoint,
@@ -130,6 +132,18 @@ describe("hello", () => {
   });
 });
 
+function inChunks(section: string, text: string, ...cuts: readonly number[]): Server {
+  const bytes = new TextEncoder().encode(text);
+  return (_, data) => {
+    const offset = (data as { offset?: number }).offset ?? 0;
+    const end = cuts.find((cut) => cut > offset) ?? bytes.byteLength;
+    const chunk = new TextDecoder().decode(bytes.subarray(offset, end));
+    return {
+      reply: { schema: 1, section, id: 3, size: bytes.byteLength, offset, text: chunk },
+    };
+  };
+}
+
 describe("section", () => {
   it("subscribes to snapshot, then joins the chunks and parses once", async () => {
     const text = JSON.stringify({ http: [{ route: "/é" }, { route: "/notes" }] });
@@ -199,6 +213,54 @@ describe("section", () => {
       reply: { schema: 1, section: "storage", id: 1, size: 4, offset: 0, text: "null" },
     }));
     expect(await dt.section("storage")).toBeNull();
+  });
+
+  it("reads config from one chunk, typed (CF2)", async () => {
+    const text = JSON.stringify({
+      app: { is_devtool: true },
+      ws: { state: "on", path: "/ws" },
+      csrf: { state: "disabled" },
+      security_check: { missing: ["devtool"], is_cut: false },
+    });
+    const { dt, socket } = open(inChunks("config", text));
+    const config: Config | null = await dt.section("config");
+    expect(config).toEqual(JSON.parse(text));
+    expect(config?.app.is_devtool).toBe(true);
+    expect(config?.ws.state === "on" ? config.ws.path : undefined).toBe("/ws");
+    expect(config?.csrf.state).toBe("disabled");
+    expect(config?.security_check.missing).toEqual(["devtool"]);
+    expect(socket.published("snapshot").map((m) => m["data"])).toEqual([{ section: "config" }]);
+  });
+
+  it("joins contract from three chunks, typed (CT3)", async () => {
+    const text = JSON.stringify({
+      since_s: 1795940531,
+      app: { answers: [{ status: 404, from: "no-route" }], seen: [] },
+      routes: [
+        {
+          id: "Qx3fZk0aB1cd",
+          method: "GET",
+          route: "/notes/{id}",
+          handler: "READ_notes_BY_id",
+          operation: "READ",
+          state: "ready",
+          answers: [{ status: 200, from: "handler" }],
+          seen: [{ status: 409, count: 2, is_unpredicted: true }],
+          errors: [{ type: "*errors.errorString", count: 1 }],
+        },
+      ],
+    });
+    const { dt, socket } = open(inChunks("contract", text, 40, 90));
+    const contract: Contract | null = await dt.section("contract");
+    expect(contract).toEqual(JSON.parse(text));
+    const [route] = contract?.routes ?? [];
+    expect(route?.seen[0]?.is_unpredicted).toBe(true);
+    expect(route?.errors?.[0]?.type).toBe("*errors.errorString");
+    expect(socket.published("snapshot").map((m) => m["data"])).toEqual([
+      { section: "contract" },
+      { section: "contract", id: 3, offset: 40 },
+      { section: "contract", id: 3, offset: 90 },
+    ]);
   });
 });
 
