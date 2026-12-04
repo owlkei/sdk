@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF4"
+  ],
+  "output": "{\"time\":\"2026-12-04T20:37:58.755041862Z\",\"level\":\"INFO\",\"msg\":\"WebSocket\",\"path\":\"/ws\",\"max_memory\":\"256MiB\",\"max_memory_source\":\"default\",\"max_connections\":6553,\"max_connections_source\":\"memory\",\"max_connections_per_ip\":32,\"max_memory_per_ip\":\"32MiB\",\"max_lifetime\":86400000000000}\npanic: \u001b[31mroute conflict: READ_users method is conflicted with READ_users method\u001b[0m [recovered, repanicked]\n\ngoroutine 1 [running]:\ngo.owlkei.com/owlkei/internal/core.(*container).closeStorageOnPanic(0x9bda6628008)\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/storage_source.go:143 +0x46\npanic({0x1375ec0?, 0x9bda65b8de0?})\n\truntime/panic.go:859 +0x125\n",
+  "category": "route conflict",
+  "detail": "READ_users method is conflicted with READ_users method"
+}

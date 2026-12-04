@@ -28,7 +28,9 @@ export type SectionName =
   | "jobs"
   | "httpclient"
   | "contract"
-  | "config";
+  | "config"
+  | "providers"
+  | "bootstrap";
 
 /** A live stream of the app (spec L1-L5, L7). */
 export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections" | "logs";
@@ -293,6 +295,75 @@ export interface Config {
   readonly security_check: SecurityCheck;
 }
 
+/** A module of the provider graph (spec PV4); `imports` are indexes into `modules`. */
+export interface ProviderModule {
+  readonly name?: string;
+  /** `pending` or `failed`; left out when the module is ready. */
+  readonly state?: string;
+  readonly is_global?: boolean;
+  readonly is_root?: boolean;
+  readonly imports?: readonly number[];
+  readonly is_cut?: boolean;
+}
+
+/** What a field was injected with (spec PV6); `to` is an index into `components`. */
+export interface ProviderField {
+  readonly name: string;
+  /** The interface, for a field of an interface type. */
+  readonly port?: string;
+  readonly to?: number;
+  /** `own`, `import` or `global`. */
+  readonly scope?: string;
+  /** `logger` or `publisher`. */
+  readonly builtin?: string;
+}
+
+/** A provider or a controller (spec PV5, PV7); `module` is an index into `modules`. */
+export interface ProviderComponent {
+  /** `provider` or `controller`. */
+  readonly kind: string;
+  readonly type: string;
+  readonly package?: string;
+  readonly module?: number;
+  readonly is_global?: boolean;
+  readonly fields?: readonly ProviderField[];
+  readonly routes?: readonly string[];
+  readonly topics?: readonly string[];
+  readonly jobs?: readonly string[];
+  readonly is_cut?: boolean;
+}
+
+/** The `providers` section: the app's dependency graph (spec PV3). */
+export interface Providers {
+  readonly modules: readonly ProviderModule[];
+  readonly components: readonly ProviderComponent[];
+  readonly modules_cut?: number;
+  readonly components_cut?: number;
+}
+
+/** A step of the app's start (spec BT2); `module` is an index into the `modules` of `Providers`. */
+export interface BootstrapStep {
+  /** `factory`, `init`, `on_ready`, `ready` or `failed`; skip a kind you do not know. */
+  readonly kind: string;
+  readonly name?: string;
+  readonly module?: number;
+  readonly at_us: number;
+  readonly duration_us?: number;
+  readonly is_async?: boolean;
+  readonly attempts?: number;
+  /** `error` or `panic`; left out when the step succeeded. */
+  readonly result?: string;
+}
+
+/** The `bootstrap` section: the app's start, step by step (spec BT1). */
+export interface Bootstrap {
+  readonly started_at: string;
+  readonly create_us?: number;
+  readonly is_settled?: boolean;
+  readonly steps: readonly BootstrapStep[];
+  readonly steps_cut?: number;
+}
+
 /** Opens the devtools WebSocket with a list of subprotocols; the platform's `WebSocket` does. */
 export type DevtoolsWebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
@@ -314,6 +385,8 @@ export interface Devtools {
   /** Reads a section, joining its chunks; `null` for a section the app does not have. */
   section(name: "contract"): Promise<Contract | null>;
   section(name: "config"): Promise<Config | null>;
+  section(name: "providers"): Promise<Providers>;
+  section(name: "bootstrap"): Promise<Bootstrap>;
   section(name: SectionName): Promise<unknown>;
   /** Calls `handler` with each section's new value (`undefined` when too large to carry). */
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription>;
@@ -428,6 +501,8 @@ class DevtoolsClient implements Devtools {
 
   section(name: "contract"): Promise<Contract | null>;
   section(name: "config"): Promise<Config | null>;
+  section(name: "providers"): Promise<Providers>;
+  section(name: "bootstrap"): Promise<Bootstrap>;
   section(name: SectionName): Promise<unknown>;
   async section(name: SectionName): Promise<unknown> {
     await this.#ensure("snapshot");

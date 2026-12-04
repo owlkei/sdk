@@ -31,6 +31,8 @@ const SECTIONS: readonly SectionName[] = [
   "httpclient",
   "contract",
   "config",
+  "providers",
+  "bootstrap",
 ];
 
 function inbox<T>(fits: (value: T) => boolean): {
@@ -91,7 +93,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(16);
+      expect(vectors.length).toBeGreaterThanOrEqual(18);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -118,7 +120,7 @@ describe.skipIf(app === undefined)(
         "logs",
       ]);
       expect(hello.sections).toContain("jobs");
-      expect(hello.sections.slice(-2)).toEqual(["contract", "config"]);
+      expect(hello.sections.slice(-4)).toEqual(["contract", "config", "providers", "bootstrap"]);
     });
 
     it("refuses the hello with a wrong token: 401", async () => {
@@ -178,6 +180,34 @@ describe.skipIf(app === undefined)(
         answers: [{ status: 307, from: "redirect" }],
       });
       expect(contract?.app.answers).toContainEqual({ status: 404, from: "no-route" });
+    });
+
+    it("reads the provider graph (PV5, PV6, PV7)", async () => {
+      const { modules, components } = await dt.section("providers");
+      const topics = components.find((c) => c.type === "conformance.topics");
+      expect(topics).toMatchObject({ kind: "controller" });
+      expect(topics?.topics).toContain("echo");
+      expect(modules[topics?.module ?? -1]?.is_root).toBe(true);
+      const storage = components.findIndex((c) => c.type === "conformance.failedStorage");
+      expect(components[storage]?.kind).toBe("provider");
+      const failed = components.find((c) => c.type === "conformance.failedTopic");
+      expect(failed?.fields).toEqual([{ name: "Storage", to: storage, scope: "import" }]);
+    });
+
+    it("reads the bootstrap timeline, unsettled, with its failed step (BT1, BT6, BT8)", async () => {
+      const changes = inbox<SectionName>((section) => section === "bootstrap");
+      const sub = await dt.onChange(changes.handler);
+      try {
+        let bootstrap = await dt.section("bootstrap");
+        while (!bootstrap.steps.some((s) => s.kind === "failed")) {
+          await changes.next("bootstrap change");
+          bootstrap = await dt.section("bootstrap");
+        }
+        expect(bootstrap.create_us).toBeGreaterThan(0);
+        expect(bootstrap.is_settled ?? false).toBe(false);
+      } finally {
+        await sub.unsubscribe();
+      }
     });
 
     it("streams a request with its route pattern", async () => {

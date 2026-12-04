@@ -4,6 +4,7 @@ import {
   OwlkeiError,
   connect,
   parsePairing,
+  type Bootstrap,
   type Config,
   type Contract,
   type Devtools,
@@ -11,6 +12,7 @@ import {
   type LogEvent,
   type LogLevel,
   type MetricsPoint,
+  type Providers,
   type StreamEvent,
 } from "../../src/devtools/index.js";
 import { FakeSocket, settle } from "../ws/fake.js";
@@ -264,6 +266,45 @@ describe("section", () => {
       { section: "contract", id: 3, offset: 90 },
     ]);
   });
+
+  it("joins providers from three chunks, typed (PV3)", async () => {
+    const text = JSON.stringify({
+      modules: [{ name: "tasks.NewModule" }, { name: "main.NewApp", is_root: true, imports: [0] }],
+      components: [
+        { kind: "provider", type: "memory.Tasks", package: "example.com/memory", module: 0 },
+        {
+          kind: "controller",
+          type: "main.Tasks",
+          package: "main",
+          module: 1,
+          fields: [{ name: "Store", port: "domain.Tasks", to: 0, scope: "import" }],
+          routes: ["Qx3fZk0aB1cd"],
+        },
+      ],
+    });
+    const { dt, socket } = open(inChunks("providers", text, 50, 170));
+    const providers: Providers = await dt.section("providers");
+    expect(providers).toEqual(JSON.parse(text));
+    const [field] = providers.components[1]?.fields ?? [];
+    expect(providers.components[field?.to ?? -1]?.type).toBe("memory.Tasks");
+    expect(socket.published("snapshot").map((m) => m["data"])).toEqual([
+      { section: "providers" },
+      { section: "providers", id: 3, offset: 50 },
+      { section: "providers", id: 3, offset: 170 },
+    ]);
+  });
+
+  it("reads bootstrap, typed (BT1)", async () => {
+    const text = JSON.stringify({
+      started_at: "2026-12-04T09:12:01.123Z",
+      create_us: 4120,
+      steps: [{ kind: "init", name: "main.NewApp", module: 0, at_us: 310, duration_us: 0 }],
+    });
+    const { dt } = open(inChunks("bootstrap", text));
+    const bootstrap: Bootstrap = await dt.section("bootstrap");
+    expect(bootstrap).toEqual(JSON.parse(text));
+    expect(bootstrap.steps[0]?.duration_us).toBe(0);
+  });
 });
 
 function logEvent(
@@ -436,9 +477,11 @@ describe("onChange", () => {
     await dt.onChange((section, value) => got.push([section, value]));
     socket.event("snapshot", { schema: 1, section: "jobs", value: { items: [] } });
     socket.event("snapshot", { schema: 1, section: "modules" });
+    socket.event("snapshot", { schema: 1, section: "bootstrap", value: { steps: [] } });
     expect(got).toEqual([
       ["jobs", { items: [] }],
       ["modules", undefined],
+      ["bootstrap", { steps: [] }],
     ]);
   });
 });

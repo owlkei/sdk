@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF4"
+  ],
+  "output": "panic: HTTP.MaxInputBytes is negative: it has no \"no limit\" value, raise it instead [recovered]\n\tpanic: \u001b[31minvalid app: HTTP.MaxInputBytes is negative: it has no \"no limit\" value, raise it instead\u001b[0m\n\ngoroutine 1 [running]:\ngo.owlkei.com/owlkei/internal/core.loadAppOptions.func1()\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/options.go:312 +0xa5\npanic({0x136c3f8?, 0x3f7518747440?})\n\truntime/panic.go:859 +0x125\n",
+  "category": "invalid app",
+  "detail": "HTTP.MaxInputBytes is negative: it has no \"no limit\" value, raise it instead"
+}

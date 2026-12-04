@@ -1,5 +1,7 @@
 export {
   connect,
+  type Bootstrap,
+  type BootstrapStep,
   type Config,
   type Contract,
   type ContractAnswer,
@@ -14,6 +16,10 @@ export {
   type MetricsPoint,
   type MetricsSeries,
   type MetricsWindow,
+  type ProviderComponent,
+  type ProviderField,
+  type ProviderModule,
+  type Providers,
   type Recent,
   type RouteMetrics,
   type RouteMetricsRow,
@@ -26,5 +32,6 @@ export {
   type StreamName,
 } from "./devtools.js";
 export { parsePairing, type Pairing } from "./pairing.js";
+export { parseStartupPanic, type StartupPanic } from "./startup-panic.js";
 export { type Subscription } from "../ws/client.js";
 export { ConnectionError, OwlkeiError, TimeoutError } from "../ws/errors.js";

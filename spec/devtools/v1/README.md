@@ -9,8 +9,8 @@ this file is their transcription, and a change to it starts there.
 
 Rule numbers are the designs' (T token, G gate, V protocol, S snapshot and actions, L streams, H
 HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics, CT contract, AN
-predicted answers, SN seen answers, CF configuration, CK security check), so a test or a bug report
-can cite them. Gaps in the numbering are rules that concern only the server.
+predicted answers, SN seen answers, CF configuration, CK security check, PV provider graph, BT
+bootstrap timeline, PF startup panics), so a test or a bug report can cite them. Gaps in the numbering are rules that concern only the server.
 
 - [Pairing](#pairing)
 - [Endpoint and gate](#endpoint-and-gate)
@@ -19,6 +19,8 @@ can cite them. Gaps in the numbering are rules that concern only the server.
 - [Streams](#streams)
 - [Metrics](#metrics)
 - [Contract and configuration](#contract-and-configuration)
+- [Provider graph and bootstrap timeline](#provider-graph-and-bootstrap-timeline)
+- [Startup panics](#startup-panics)
 - [Clients](#clients)
 - [Test vectors](#test-vectors)
 - [Conformance app](#conformance-app)
@@ -98,7 +100,8 @@ down the endpoint answers 503 with `Connection: close`.
    "started_at":"2026-11-27T10:15:02Z",
    "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
              "metrics-routes","logs"],
-   "sections":["pre_route","controller","modules","wiring","jobs","contract","config"]}
+   "sections":["pre_route","controller","modules","wiring","jobs","contract","config",
+               "providers","bootstrap"]}
   ```
   `owlkei` and `module` are empty when the build does not record them; `sections` lists the
   snapshot sections this app has, in the order of S1.
@@ -135,8 +138,8 @@ life of the app process, whether or not a client is attached.
 
 - **S1. Reading a section.** `publish` to `snapshot` takes `{"section": <name>, "id": <n>,
   "offset": <n>}`. `section` is required and is one of `pre_route`, `controller`, `render`,
-  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient`, `contract`, `config` (another
-  value: 422, `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
+  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient`, `contract`, `config`,
+  `providers`, `bootstrap` (another value: 422, `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
 - **S2. The reply.**
   ```json
   {"schema":1,"section":"controller","id":7,"size":183211,"offset":0,"text":"{\"http\":[…"}
@@ -156,16 +159,18 @@ life of the app process, whether or not a client is attached.
   same slice.
 - **S6.** A section's content is the app's devtool snapshot of that name (Owlkei Go's
   `internal/devtool/README.md`); this protocol adds no field to it. The sections `contract` and
-  `config` are specified in [Contract and configuration](#contract-and-configuration).
+  `config` are specified in [Contract and configuration](#contract-and-configuration), `providers` and
+  `bootstrap` in [Provider graph and bootstrap timeline](#provider-graph-and-bootstrap-timeline).
 - **S7. Changes.** A connection subscribed to `snapshot` receives
   ```json
   {"schema":1,"section":"modules","value":[{"name":"mail","state":"ready","is_async":true,"ready_after_ms":412}]}
   ```
-  for the sections `modules`, `wiring`, `jobs` and `ws`. `value` is the section's whole new value,
+  for the sections `modules`, `wiring`, `jobs`, `ws` and `bootstrap`. `value` is the section's whole new value,
   left out when its encoding is over 32,768 bytes (the client reads the section again). Triggers: a
   module's state changes (`modules`, `wiring`); a job run starts, ends or is skipped (`jobs`); a
   connection of the app's WebSocket endpoint opens or closes, or one of its messages completes
-  (`ws`). A section is published at most once per 250 ms and only when it differs from the value
+  (`ws`); a step of the app's start is recorded after the start returned, or an async import ends
+  (`bootstrap`). A section is published at most once per 250 ms and only when it differs from the value
   last published. The other sections are read on demand; their live facts are the streams.
 - **S8. `run-job`.** `publish` with `{"name": <job name>}` (required, at most 64 bytes) replies
   `{"schema":1,"status":"started","run_id":"9f86d081884c7d65"}`. `status` is `started`, `running`
@@ -438,8 +443,8 @@ is present.
 
 ### The `contract` section
 
-- **CT2. The section.** `contract` and `config` are the last sections of S1, and of the hello's
-  `sections` in every app that serves the devtools. No change event (S7) is sent for them: a client
+- **CT2. The section.** `contract` and `config` follow `httpclient` in S1, and are in the hello's
+  `sections` of every app that serves the devtools. No change event (S7) is sent for them: a client
   reads `contract` again when it wants new counts.
 - **CT3. The value.**
   ```json
@@ -658,6 +663,164 @@ is present.
   256 names; `is_cut` is true when a list was cut. The names' meanings are Owlkei Go's `README.md` ›
   The `SecurityCheck` warning; a client shows a name it does not know as it is.
 
+## Provider graph and bootstrap timeline
+
+Two more sections of the snapshot, read like every section (S1-S5). `providers` is the app's
+dependency graph: every module, provider and controller, and what each field was injected with.
+`bootstrap` is the app's start, step by step.
+
+In both, a member whose value is 0, false, empty text or an empty list is left out, except
+`modules`, `components`, `steps`, `module`, `to`, `at_us`, and `duration_us` where BT2 gives one.
+
+### The `providers` section
+
+- **PV2. The sections.** `providers` and `bootstrap` are the last sections of S1. Both are in the
+  hello's `sections` of every app that serves the devtools, and never have the text `null`.
+- **PV3. The value:**
+  ```json
+  {"modules":[{"name":"httpclient","is_global":true},
+              {"name":"httpadapter.NewModule"},
+              {"name":"main.NewAppModule","is_root":true,"imports":[0,1]}],
+   "components":[
+    {"kind":"provider","type":"httpclient.Service","package":"go.owlkei.com/owlkei/modules/httpclient",
+     "module":0,"is_global":true},
+    {"kind":"provider","type":"memory.TaskRepository","package":"example.com/tasks/infrastructure/memory","module":1},
+    {"kind":"provider","type":"webhook.Notifier","package":"example.com/tasks/infrastructure/webhook","module":1,
+     "fields":[{"name":"HTTP","to":0,"scope":"global"}]},
+    {"kind":"provider","type":"usecase.CreateTask","package":"example.com/tasks/usecase","module":1,
+     "fields":[{"name":"Tasks","port":"domain.TaskRepository","to":1,"scope":"own"}]},
+    {"kind":"controller","type":"httpadapter.TaskController","package":"example.com/tasks/adapter/http","module":1,
+     "fields":[{"name":"Create","to":3,"scope":"own"}],"routes":["Qx3fZk0aB1cd"]}]}
+  ```
+- **PV4. `modules`.** One entry per module, in the order the app discovers them (a module comes after
+  the modules it imports; the root is last when the start returns). `name` is the module's name, as
+  the `modules` and `wiring` sections print it. `state` is `pending` or `failed`, left out when the
+  module is ready. `is_global` is its `IsGlobal`; `is_root` is true for the module given to `Create`.
+  `imports` are the indexes of the modules it imports, `Imports` first, then `AsyncImports`, in the
+  listed order; a module factory counts as the module it returned and is absent until it returned. A
+  module an async factory returns later, and the modules that one imports, are appended: an index
+  never changes after `Create()` returned.
+- **PV5. `components`.** For each module in order: its providers in the order of `Providers(...)`,
+  then its controllers in the order of `Controllers(...)`. A type listed by several modules is one
+  component, of the first of them in `modules`. `kind` is `provider` or `controller`. `type` is the
+  type as Go prints it (`usecase.CreateTask`); `package` is its import path; `module` is the index of
+  its module. `is_global` is true for a provider every module can inject: a module that lists it has
+  `IsGlobal` or is the root. Components are appended like modules; an index never changes after
+  `Create()` returned.
+- **PV6. `fields`.** One entry per exported field of the component's struct that the framework fills,
+  in declaration order; `name` is the field's name (an embedded field: its type's name). The first
+  row that applies:
+
+  | The field's type | Entry |
+  |---|---|
+  | a provider type in the module's scope | `to`: that provider's component; `scope`: `own` when the component's module lists the provider, else `import` |
+  | a provider type every module can inject | `to`; `scope` `global` |
+  | `log.Logger`, `owlkei.Publisher` | `builtin`: `logger`, `publisher` |
+  | an interface with a provider behind it | `port`: the interface as Go prints it; `to`: the provider behind it; `scope` by the same three cases |
+  | an interface that waits for an async module | `port` alone |
+  | anything else (a setting, an interface set at declaration, an unexported field) | no entry |
+
+  A provider that is both imported and global has `scope` `import`. `to` is left out when its
+  component was cut (PV9). A field whose provider comes from an async factory that has not returned yet
+  has no entry until it did.
+- **PV7. A controller's handlers.** `routes`: the `id`s of the `controller` section's components this
+  controller serves (its redirect routes and the `GET` of a `SUBMIT_` without `RENDER_` included), in
+  that section's order. `topics`: the `pattern`s of the `ws` section's topics it handles, sorted.
+  `jobs`: the `name`s of its jobs in the `jobs` section, sorted. A controller that waits for an async
+  module has them from the start, like its routes.
+- **PV8. No value.** Every text is a name fixed when the program was built: a module name, a type, an
+  import path, a field name, a route `id`, a topic pattern, a job name. No field value, no provider
+  value, no option, no address.
+- **PV9. Limits.** A name is cut to 256 bytes at a UTF-8 boundary. A list inside one module or one
+  component (`imports`, `fields`, `routes`, `topics`, `jobs`) holds at most 256 entries; that object
+  then has `"is_cut": true`. `modules` holds at most 2,048 entries (`modules_cut`: the number left
+  out). Components are added in order while the section's text is under 1,572,864 bytes;
+  `components_cut` is the number left out. An index that points at an entry left out is left out. The
+  text is therefore under S4's 2 MiB.
+- **PV10. One read is one view.** Every index of a text is valid in that text. No change event is sent
+  for `providers`; it can differ from the last read only after a `modules` or `wiring` change event
+  (S7).
+
+### The `bootstrap` section
+
+- **BT1. The value** (an async module that answered at the third attempt):
+  ```json
+  {"started_at":"2026-12-04T09:12:01.123Z","create_us":4120,"is_settled":true,
+   "steps":[
+    {"kind":"init","name":"main.NewAppModule","module":1,"at_us":310,"duration_us":0},
+    {"kind":"factory","name":"warehouse.NewModule","module":2,"at_us":3900,"duration_us":3004211,
+     "is_async":true,"attempts":2},
+    {"kind":"init","name":"warehouse.NewModule","module":2,"at_us":3008300,"duration_us":0},
+    {"kind":"ready","name":"warehouse.NewModule","module":2,"at_us":3008420},
+    {"kind":"init","name":"stock.NewModule","module":0,"at_us":3008500,"duration_us":0},
+    {"kind":"ready","name":"stock.NewModule","module":0,"at_us":3008910}]}
+  ```
+  `started_at` is the start of `Create()`, UTC with milliseconds. `create_us` is the time from there to
+  the return of `Create()`, left out while it runs.
+- **BT2. A step** is recorded when it ends, and `steps` keeps that order. `at_us` is the time from the
+  start of `Create()` to the step's start (for `ready` and `failed`: the instant). `duration_us` is
+  present, also when 0, for `factory`, `init` and `on_ready`. `module` is the module's index in the
+  `modules` of `providers` (PV4) and `name` its name; a step about an async import that has no module
+  yet has `name` alone, the label the `modules` section gives it. A client skips a step whose `kind`
+  it does not know.
+- **BT3. `factory`.** One per call of a module factory. `name` is the function's name without the
+  directory of its import path (`warehouse.NewModule`); `module` is the module it returned. `is_async`
+  is true for a factory of an `AsyncImports` entry, or imported by a module of one. `attempts` is the
+  number of failed `owlkei.Retry` attempts while the call ran. `result` is left out when it returned a
+  module, else `error` (an error, or a nil module) or `panic`. A factory in `Imports` that fails stops
+  the app, so only an async step has a `result`. A call that ends because the app is stopping records
+  nothing.
+- **BT4. `init`.** One per module, the first time the app initialises it, in the order the `OnInit`
+  hooks run: every module that is ready at `Create()`, and an async module when it is built.
+  `duration_us` is the time of its `OnInit` hook, 0 for a module without one. The `storage.Register`
+  module is initialised before every other module: its duration also holds opening the database and
+  applying the migrations, and no other step's duration holds it. An `OnInit` that panics in an async
+  module has `result` `panic`.
+- **BT5. `on_ready`.** One per module that has an `OnReady` hook, when the hook returned; a hook of an
+  async module that panicked has `result` `panic`.
+- **BT6. `ready`, `failed`.** For a module that was `pending` during `Create()`: one step when its state
+  changes, per row the state has in the `modules` section (each of its modules, or the label while it
+  has none). A module ready at `Create()` has none: its `init` step is its mark. The cause of a
+  `failed` step is the `last_error` of the `modules` section.
+- **BT7. Bounds.** `steps` holds the first 4,096 steps; `steps_cut` counts the later ones. The number of
+  steps is fixed by the app's code: no request and no retry adds one.
+- **BT8. `is_settled`** is true when `Create()` returned and every async import ended: `steps` will not
+  grow. An app without `AsyncImports` has it from the return of `Create()`.
+- **BT9. No value.** A step holds a kind, a function or module name, numbers and `result`. No error
+  text, no panic value, no stack, no option.
+- **BT10. Changes.** `bootstrap` sends change events (S7): for a step recorded after `Create()` returned,
+  and for an async import that ended.
+
+## Startup panics
+
+An app that fails to start serves no devtools: what is wrong is on its terminal. This is the format of
+that text, so that pasted output can be read (`parseStartupPanic` in `@owlkei/sdk/devtools`).
+
+- **PF1. The text.** Every failure the framework or one of its modules raises while an app is
+  configured, built or created (`New`, `Build`, `Register`, `Create`) is a panic whose text is
+  `<category>: <detail>`: `detail` has at least one byte and may hold line feeds.
+- **PF2. `category`** is `dependency injection`, `<word> conflict`, or `invalid <word>` with an optional
+  second word; a word is 1 to 16 of `a-z`. The categories of v1 are the 32 of
+  [`panics/categories.json`](panics/categories.json): `dependency injection`, `route conflict`,
+  `event conflict`, and `invalid` followed by `app`, `module`, `handler`, `route`, `render`, `guard`,
+  `interceptor`, `exception filter`, `middleware`, `schedule`, `auth`, `storage`, `model`, `httpclient`,
+  `config`, `rule`, `retry`, `mcp`, `throttler`, `logger`, `access log`, `cors`, `csrf`, `helmet`,
+  `compress`, `hostcheck`, `httpsredirect`, `loadshed`, `proxy`. A new category has this shape and is
+  added to the list in the change that adds it; a client shows a category it does not know as it is.
+- **PF3. Color.** The text is wrapped in `ESC[31m` and `ESC[0m`. A parser first removes every sequence
+  `ESC [`, digits and `;`, `m`, and every carriage return.
+- **PF4. In Go's output.** The Go runtime prints the failure. The panic block is the first line that
+  starts with `panic: ` and the lines after it, up to the first empty line. The text is read from the
+  last line of the block that starts with `panic: ` or with a tab and `panic: ` (the last panic of a
+  chain): the rest of that line and the block's lines after it, each without one leading tab, joined by
+  line feeds, without a final ` [recovered]` or ` [recovered, repanicked]`.
+- **PF5. A bare line.** When no line starts with `panic: ` (a database command of the app prints the text
+  alone): the first line that starts with a category, `: ` and one more byte. The text is that line and
+  the lines after it that start with a space or a tab.
+- **PF7. Not a startup panic.** A panic of the application's own code that reaches the terminal unwrapped
+  has no category: there is nothing to parse, and a client shows such output as text. A `detail` can
+  hold the application's own text too: a client shows it as text, never as markup.
+
 ## Clients
 
 What every client of this repository does with the rules above:
@@ -687,6 +850,11 @@ offered as `owlkei.bearer.<token>` next to `owlkei.v1`. One addition: in a `send
 session (the `id` of a snapshot text, which a vector can't know in advance). `rules` cite this
 file's rule numbers.
 
+[`panics/`](panics) holds the [startup panics](#startup-panics): one file per case, `{"rules", "output",
+"category", "detail"}`, checked against [`panic.schema.json`](panics/panic.schema.json), and
+`categories.json`, the categories of PF2. A parser given `output` returns `category` and `detail`, or
+nothing when `category` is `null`.
+
 ## Conformance app
 
 The devtools of the Owlkei Go conformance app (`internal/conformance`, the same app as
@@ -700,7 +868,8 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 | `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
 | 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks; `contract` entries with `operation` `REDIRECT` |
 | no storage module, no render, no HTTP client | the sections `storage`, `render`, `httpclient` are `null`; the `storage` ring is empty |
-| its WebSocket endpoint `/ws` | `connections` `open` and `close` |
+| its WebSocket endpoint `/ws` | `connections` `open` and `close`; a `providers` controller `conformance.topics` whose `topics` hold `echo` |
+| an async module whose `OnInit` panics, and an async factory that never returns | the `providers` component `conformance.failedStorage`; a `failed` step, and `is_settled` left out, in `bootstrap` |
 
 The suite reads the app's origin from `OWLKEI_CONFORMANCE_DEVTOOLS_URL` (such as
 `http://127.0.0.1:3000`) and the token from `OWLKEI_CONFORMANCE_DEVTOOLS_TOKEN`: the app's `cmd`

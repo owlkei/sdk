@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/owlkei/sdk/spec/devtools/v1/panics/panic.schema.json",
+  "title": "Owlkei startup panic test vector",
+  "type": "object",
+  "required": [
+    "rules",
+    "output",
+    "category",
+    "detail"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^PF[0-9]+$"
+      }
+    },
+    "output": {
+      "type": "string"
+    },
+    "category": {},
+    "detail": {
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "category": {
+          "const": null
+        },
+        "detail": {
+          "const": ""
+        }
+      }
+    },
+    {
+      "properties": {
+        "category": {
+          "type": "string",
+          "pattern": "^(dependency injection|[a-z]{1,16} conflict|invalid [a-z]{1,16}( [a-z]{1,16})?)$"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  ]
+}

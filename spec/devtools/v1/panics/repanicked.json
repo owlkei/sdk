@@ -1,0 +1,9 @@
+{
+  "rules": [
+    "PF3",
+    "PF4"
+  ],
+  "output": "panic: \u001b[31mroute conflict: READ_users method is conflicted with READ_users method\u001b[0m [recovered, repanicked]\n\ngoroutine 1 [running]:\ngo.owlkei.com/owlkei/internal/core.(*container).closeStorageOnPanic(0x19c119ff2008)\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/storage_source.go:143 +0x46\npanic({0x1375ec0?, 0x19c119e86d90?})\n\truntime/panic.go:859 +0x125\n",
+  "category": "route conflict",
+  "detail": "READ_users method is conflicted with READ_users method"
+}
