@@ -93,7 +93,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(18);
+      expect(vectors.length).toBeGreaterThanOrEqual(25);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -107,17 +107,19 @@ describe.skipIf(app === undefined)(
     it("reads the hello with the token", async () => {
       const hello = await dt.hello();
       expect(hello.protocol).toBe(1);
-      expect(hello.topics).toEqual([
-        "snapshot",
-        "requests",
+      expect([...hello.topics].sort()).toEqual([
+        "connections",
+        "console",
         "errors",
         "jobs",
-        "storage",
-        "connections",
-        "run-job",
+        "logs",
         "metrics",
         "metrics-routes",
-        "logs",
+        "requests",
+        "run-job",
+        "run-request",
+        "snapshot",
+        "storage",
       ]);
       expect(hello.sections).toContain("jobs");
       expect(hello.sections.slice(-4)).toEqual(["contract", "config", "providers", "bootstrap"]);
@@ -289,6 +291,66 @@ describe.skipIf(app === undefined)(
         await sub.unsubscribe();
         await jobs.stop();
       }
+    });
+
+    it("runs GET /conflict: the answer, and its requests event (RH6, RH7)", async () => {
+      const result = await dt.run({ method: "GET", path: "/conflict" });
+      expect(result).toMatchObject({ end: "complete", code: 409 });
+      expect(result.headers).toContain(`X-Request-Id: ${result.id ?? ""}`);
+      const body: unknown = JSON.parse(new TextDecoder().decode(result.body));
+      expect(body).toMatchObject({ code: 409, message: "Conflict" });
+      expect(result.trace).toMatchObject({ id: result.id, route: "/conflict", code: 409 });
+    });
+
+    it("runs GET /large: the chunks of its body joined (RB2)", async () => {
+      const result = await dt.run({ method: "GET", path: "/large" });
+      expect(result).toMatchObject({ end: "complete", code: 200, body_size: 40_000 });
+      expect(new TextDecoder().decode(result.body)).toBe("0123456789".repeat(4000));
+    });
+
+    it("runs POST /session/login with a body, and answers a run the app refuses (RH2)", async () => {
+      const result = await dt.run({ method: "POST", path: "/session/login", body: "" });
+      expect(result.code).toBe(200);
+      const err = await dt
+        .run({ method: "GET", path: "/", headers: ["Host: zz"] })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OwlkeiError);
+      expect((err as OwlkeiError).fields).toMatchObject({ headers: { rule: "reserved" } });
+    });
+
+    it("echoes through a Client on a console session, which ends with it (RC)", async () => {
+      const connections = await watch(dt, "connections", () => true);
+      const client = new Client("ws://console", {
+        WebSocket: dt.consoleSocket(),
+        heartbeatMs: false,
+      });
+      try {
+        await client.subscribe("echo", () => undefined);
+        await expect(client.publish("echo", { text: "é" })).resolves.toEqual({ text: "é" });
+        await client.subscribe("binary", () => undefined);
+        const reply = await client.publish("binary", new Uint8Array([0, 255]));
+        expect([...new Uint8Array(reply as ArrayBuffer)]).toEqual([0, 255]);
+        const opened = await connections.next("connections: open");
+        client.close();
+        const closed = await connections.next("connections: close");
+        expect(closed).toMatchObject({
+          kind: "close",
+          connection: opened["connection"],
+          code: 1000,
+        });
+      } finally {
+        client.close();
+        await connections.stop();
+      }
+    });
+
+    it("refuses a console session from an Origin the app does not allow (RC2)", async () => {
+      const ConsoleSocket = dt.consoleSocket({ headers: ["Origin: https://zz.example"] });
+      const socket = new ConsoleSocket("ws://console", "owlkei.v1");
+      const reason = await new Promise((resolve) => {
+        socket.onerror = resolve;
+      });
+      expect(reason).toMatchObject({ status: "refused", code: 403 });
     });
 
     it("streams a connection to /ws as open, then close", async () => {

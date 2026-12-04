@@ -1,0 +1,51 @@
+{
+  "name": "run-request-reserved-header",
+  "kind": "session",
+  "description": "a header the runner sets itself answers 422 with the rule reserved, in any case, and nothing is sent to the app",
+  "rules": [
+    "RH2",
+    "RX6"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"run-request\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"run-request\",\"data\":{\"method\":\"GET\",\"path\":\"/\",\"headers\":[\"content-LENGTH: 5\"]}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 422,
+            "error": "Unprocessable Entity",
+            "message": "@any",
+            "fields": {
+              "headers": {
+                "rule": "reserved",
+                "message": "@any"
+              }
+            },
+            "requestId": "@id"
+          }
+        }
+      }
+    }
+  ]
+}

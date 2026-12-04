@@ -31,7 +31,9 @@ export {
   type StreamEvent,
   type StreamName,
 } from "./devtools.js";
+export { type ConsoleOptions } from "./console.js";
+export { type RunRequest, type RunResult } from "./run.js";
 export { parsePairing, type Pairing } from "./pairing.js";
 export { parseStartupPanic, type StartupPanic } from "./startup-panic.js";
-export { type Subscription } from "../ws/client.js";
+export { type Subscription, type WebSocketConstructor, type WebSocketLike } from "../ws/client.js";
 export { ConnectionError, OwlkeiError, TimeoutError } from "../ws/errors.js";

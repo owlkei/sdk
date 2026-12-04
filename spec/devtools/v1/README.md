@@ -10,7 +10,8 @@ this file is their transcription, and a change to it starts there.
 Rule numbers are the designs' (T token, G gate, V protocol, S snapshot and actions, L streams, H
 HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics, CT contract, AN
 predicted answers, SN seen answers, CF configuration, CK security check, PV provider graph, BT
-bootstrap timeline, PF startup panics), so a test or a bug report can cite them. Gaps in the numbering are rules that concern only the server.
+bootstrap timeline, PF startup panics, RX runs inside the app, RH request runner, RB its answer's
+body, RC WebSocket console, RL limits, RD differences), so a test or a bug report can cite them. Gaps in the numbering are rules that concern only the server.
 
 - [Pairing](#pairing)
 - [Endpoint and gate](#endpoint-and-gate)
@@ -20,6 +21,7 @@ bootstrap timeline, PF startup panics), so a test or a bug report can cite them.
 - [Metrics](#metrics)
 - [Contract and configuration](#contract-and-configuration)
 - [Provider graph and bootstrap timeline](#provider-graph-and-bootstrap-timeline)
+- [Runners](#runners)
 - [Startup panics](#startup-panics)
 - [Clients](#clients)
 - [Test vectors](#test-vectors)
@@ -87,10 +89,13 @@ down the endpoint answers 503 with `Connection: close`.
   | `run-job` | `ack`; no event | runs a job (S8) |
   | `metrics` | `ack`; then one event per tick (Q4) | reads a window of the app's series (Q2, Q3) |
   | `metrics-routes` | `ack`; no event | reads a window per route (Q5, Q6) |
+  | `run-request` | `ack`; no event | sends a request to the app (RH), or reads more of its answer's body (RB2) |
+  | `console` | `ack`; then the frames of every console session (RC6) | opens, uses or closes a session (RC2-RC4) |
 
   Any other topic answers 404. A connection subscribes before it publishes (409 `Not subscribed`
   otherwise), as on any `owlkei.v1` topic.
-- **V4. Limits.** 4 devtools connections per app. An event's `data` is at most 8,192 bytes. A
+- **V4. Limits.** 4 devtools connections per app. An event's `data` is at most 8,192 bytes
+  (24,576 on `console`). A
   `reply` is at most 49,152 bytes of `data`. A snapshot chunk is at most 24,576 bytes of text. A
   section's text is at most 2 MiB (S4).
 - **V5. Hello.** `GET /_owlkei/devtools` without `Upgrade`, after the gate, answers 200
@@ -99,7 +104,7 @@ down the endpoint answers 503 with `Connection: close`.
   {"protocol":1,"owlkei":"v0.9.0","go":"go1.27","module":"github.com/acme/shop","pid":4242,
    "started_at":"2026-11-27T10:15:02Z",
    "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
-             "metrics-routes","logs"],
+             "metrics-routes","logs","run-request","console"],
    "sections":["pre_route","controller","modules","wiring","jobs","contract","config",
                "providers","bootstrap"]}
   ```
@@ -151,7 +156,7 @@ life of the app process, whether or not a client is attached.
 - **S4. The kept text.** A request with `offset` 0 encodes the section then and gives it a new `id`
   (a counter per app). When the text is longer than one chunk the app keeps it for this connection:
   one kept text per connection, released when its last chunk was sent, when a new `offset` 0
-  request replaces it, or when the connection closes. A text over 2 MiB answers `error` 413
+  request or a run (RB1) replaces it, or when the connection closes. A text over 2 MiB answers `error` 413
   `Payload Too Large`; a text the devtools budget can't hold now answers 503 with `retryAfter` 1.
 - **S5.** A request with an `offset` above 0 is answered from the kept text when `section` and `id`
   match and `offset` is at most `size`; otherwise `error` 409 `Snapshot text is gone`, and the
@@ -250,7 +255,7 @@ record; UTC, RFC 3339 with milliseconds), and `skipped` when events were dropped
   | `close` | a connection ended | `connection`, `code` (the close code, 1006 without a close frame), `cause` (`peer`, `lost`, `timeout`, `protocol`, `policy`, `budget`, `slow`, `lifetime`, `shutdown`, `shutdown-abort`, `internal`, `auth`), `duration_ms` |
 
   No address, no user, no topic.
-- **L6. No value.** No event holds a path, a concrete topic, a query string, a header, a cookie, a
+- **L6. No value.** No event of a stream holds a path, a concrete topic, a query string, a header, a cookie, a
   body, a form or message value, a parameter value, a statement argument, a row value, a client
   address, a user ID, a session or an API key, unless the application wrote it into one of the
   members holding text the framework did not write: `error`, `panic` and `stack`, the `name` and
@@ -791,6 +796,132 @@ In both, a member whose value is 0, false, empty text or an empty list is left o
 - **BT10. Changes.** `bootstrap` sends change events (S7): for a step recorded after `Create()` returned,
   and for an async import that ended.
 
+## Runners
+
+A paired client can send any request to the app (`run-request`) and open WebSocket sessions on the
+app's own endpoint (`console`). Both enter the app as a client's connection does, under the address of
+the devtools connection that asked: the same stages, middlewares, guards, pipes, filters, throttlers
+and limits, traced and counted as any request. What the answer holds, bodies and frames included, is
+kept in no stream.
+
+- **RX2. No network.** A run opens no socket: it reaches this app only. `host` fills the `Host` header,
+  no redirect is followed, no name is resolved.
+- **RX3. The client the app sees** has the addresses and the TLS state of the devtools connection.
+  Nothing else of that connection reaches the app: not its token, cookies, `Origin` or other headers.
+- **RX4. Not the devtools.** Every form of a path under `/_owlkei/` answers the run 404.
+- **RX6. Sent or not.** An `error` answer to a run means nothing was sent to the app. A `reply` means
+  the request was written to the app, whatever `end` says.
+
+### The request runner
+
+- **RH1.** `publish` to `run-request` runs one request and replies when it ended. The other messages of
+  the connection wait meanwhile: a client that wants two runs at once uses two connections.
+- **RH2. Input.** A wrong member answers 422 with `fields`:
+
+  | Member | Rule | `fields` rule |
+  |---|---|---|
+  | `method` | required; `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS` | `required`, `oneof` |
+  | `path` | required; 1 to 2,048 bytes; starts with `/`; every byte in `0x21`-`0x7E`, none of `?` `#` | `required`, `maxlength`, `path` |
+  | `query` | at most 4,096 bytes; every byte in `0x21`-`0x7E`, no `#`; sent after `?` when not empty | `maxlength`, `query` |
+  | `host` | a host name with an optional port; default: the `Host` of the devtools connection | `host` |
+  | `headers` | a list of at most 64 strings `Name: value`, 8,192 bytes in all | `maxlength`, `header` |
+  | | not a header the runner sets, in any case: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Expect`, `Trailer`, `TE`, `Keep-Alive`, `Proxy-Connection`, `HTTP2-Settings` | `reserved` |
+  | `body` or `body_base64` | UTF-8 text, or standard padded base64; at most 32,768 bytes once decoded; not both | `maxlength`, `base64`, `exclusive` |
+  | `timeout_ms` | 100 to 30,000; default 10,000 | `min`, `max` |
+
+  The path and the query go out as written (`/a/../b`, `/%2e%2e/`): the app answers them as it answers
+  the network.
+- **RH3. What is sent**: the request line, `Host`, each header in the given order, `Content-Length` when
+  `body` or `body_base64` is present, the body. No `User-Agent`, `Accept`, `Origin`, `Cookie` or other
+  header is added.
+- **RH5. `end`**: `complete` (the whole answer was read), `body-limit` (the body is longer than 262,144
+  bytes: the first ones are kept), `timeout` (`timeout_ms` passed) or `aborted` (the app ended the
+  connection first, its answer is not HTTP or has a head over 65,536 bytes, or the app stops). With
+  `timeout` and `aborted`, `code`, `headers` and the body read so far are present when the head was
+  read.
+- **RH6. The reply**:
+  ```json
+  {"schema":1,"end":"complete","code":200,
+   "headers":["Content-Type: application/json","X-Request-Id: 9f86d081884c7d65"],
+   "body":"eyJpZCI6M30=","body_size":8,"duration_us":1830,"id":"9f86d081884c7d65",
+   "trace":{"schema":1,"seq":1042,"id":"9f86d081884c7d65"}}
+  ```
+  `headers`: the answer's fields, sorted by name, the values of one name in their order, without
+  `Transfer-Encoding` and `Connection: close`; at most 64 lines and 8,192 bytes, else
+  `is_headers_cut`. `body`: base64 of the first 18,432 bytes; `body_size`: the bytes kept; `body_id`:
+  present when there are more (RB). `id`: the answer's `X-Request-Id`. A false, zero or empty member is
+  left out.
+- **RH7. `trace`** is the whole `requests` event (L1) of the run. It is left out when the stream did not
+  keep it or the reply would pass V4; header lines are then cut too when it still would.
+
+### The answer's body
+
+- **RB1.** A body of more than 18,432 bytes is kept for the asking connection in the place of S4's text,
+  and gets a `body_id`. A later run, or a section read at `offset` 0, replaces it.
+- **RB2.** `publish` to `run-request` with `{"body_id": <n>, "offset": <k>}` runs nothing and replies
+  `{"schema":1,"body_id":7,"body_size":40000,"offset":18432,"body":"…"}`: base64 of at most 18,432 bytes
+  from `offset`. The body is complete when `offset` plus the decoded length equals `body_size`; that
+  chunk releases it. An unknown `body_id`, or an `offset` over `body_size`, answers `error` 409
+  `Response body is gone`.
+
+### The WebSocket console
+
+- **RC1.** A session is one client connection to the app's WebSocket endpoint: it passes the handshake
+  and is counted, limited and closed as any connection.
+- **RC2. `op` `open`**: `{"op":"open","host":…,"headers":[…]}`, both optional, as in RH2 with every
+  `Sec-WebSocket-*` name reserved too. The reply's `status`:
+
+  | `status` | When | Other members |
+  |---|---|---|
+  | `open` | the app accepted the connection | `session` (16 hex), `connection` (its ID in the `connections` stream) |
+  | `refused` | the app answered otherwise, or not within 5 s | `code` (the HTTP status), `id` (its `X-Request-Id`), absent without an answer |
+  | `unavailable` | the app has no WebSocket endpoint | - |
+- **RC3. `op` `send`**: `{"op":"send","session":…,"text":…}`, or `"binary"` with base64 (one of the two,
+  at most 32,768 bytes once decoded), writes one frame as given, valid `owlkei.v1` or not, and replies
+  `{"schema":1,"status":"sent"}`; `closed` when the write failed, which ends the session.
+- **RC4. `op` `close`** closes the session with 1000 and replies `{"schema":1,"status":"closed"}`.
+- **RC5.** A session belongs to the connection that opened it: `send` and `close` from another one, or
+  with an unknown or ended `session`, answer `error` 404. It is closed (1001) when its owner's
+  connection ends.
+- **RC6. Events.** Every connection subscribed to `console` receives, for every session:
+  ```json
+  {"schema":1,"session":"5f2c9a0d11e4b7a3","kind":"frame","frame":"text","size":14,"data":"eyJ0eXBlIjoiYWNrIn0="}
+  {"schema":1,"session":"5f2c9a0d11e4b7a3","kind":"close","code":1001}
+  ```
+  `frame` is `text` or `binary`; `data` is base64 of the first 16,384 bytes, with `is_cut` when the frame
+  is longer (`size` is its whole length). The frames of a session come in the app's order, then one
+  `close` event with the code that ended it (1006 without a close frame). An event can come before the
+  `reply` to the `open` of its session.
+- **RC7.** Over 50 frames per second and session (burst 100) a frame is dropped, and the session's next
+  event carries `skipped`, the number dropped. Console events are in no ring.
+
+### Limits and differences
+
+- **RL1.**
+
+  | Limit of the app | Value | Over it |
+  |---|---|---|
+  | runs in flight | 4 | `error` 503, `retryAfter` 1 |
+  | runs started | 10 per second, burst 20 | `error` 429, `retryAfter` 1 |
+  | console sessions | 4 | `error` 429 |
+  | memory for answers and sessions | the devtools budget | `error` 503, `retryAfter` 1 |
+- **RL3. Shutdown.** When the app stops, a new run or session answers 503, the runs in flight end
+  `aborted` and the sessions close with 1001.
+- **RD. Differences from a request of the network.**
+
+  | | A request from the network | A run or a console session |
+  |---|---|---|
+  | Transport | a TCP or TLS connection; HTTP/1.1 or HTTP/2 | an in-memory connection; always HTTP/1.1; one request per connection |
+  | Connection bound of the app | counted | not counted; RL1 bounds it |
+  | Client and local address, TLS | the socket's | the devtools connection's (RX3) |
+  | Cookies | the browser's jar | only the `Cookie` header given; `Set-Cookie` is returned, never stored or sent again |
+  | `Origin`, `Referer`, `Sec-Fetch-*`, `User-Agent` | the browser sets them | only when given: a run is a `curl`, not a browser, for CORS, CSRF and the `Origin` check |
+  | Redirects | a browser follows them | never followed: the 3xx is the answer |
+  | Sizes and time | the app's body limit; the whole answer | 32,768 bytes; the first 262,144 bytes; 30 s |
+  | Shutdown | drained | canceled at once (RL3) |
+  | `/_owlkei/` | the devtools | 404 (RX4) |
+  | Framing | `Transfer-Encoding`, `Connection: close` visible | not listed (RH6) |
+
 ## Startup panics
 
 An app that fails to start serves no devtools: what is wrong is on its terminal. This is the format of
@@ -838,6 +969,11 @@ What every client of this repository does with the rules above:
   client reads it from the start.
 - It reads a metrics window by following `more` with `after_s` (Q3), and a route table by
   following `next` (Q6), and joins the pages; after a reconnect it subscribes to `metrics` again.
+- **RD1.** It shows a run as sent inside the app, never as a browser's request: it shows `end` when it is
+  not `complete`, the cut flags, and a 3xx with its `Location` as the answer, and keeps cookies only in a
+  jar of its own that the developer can see and clear.
+- It sends no message over 65,536 bytes to `run-request` or `console`, never sends a run again by
+  itself, and never reads a section between a run and the last chunk of its body (RB1).
 
 ## Test vectors
 
@@ -864,11 +1000,12 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 |---|---|
 | one job, `tick` (`SCHEDULE_EVERY_1_HOUR_tick`), that returns at once | `run-job` `started`, a `jobs` `run` event, a `snapshot` change of `jobs` |
 | `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `logs` event `UnhandledError` with the same `id`; a `contract` entry with a 500 row and the error's type |
-| `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted` |
+| `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted`; a run answered 409 |
+| `GET /large`, a route that answers 40,000 bytes, `0123456789` repeated | a run whose body comes in three chunks |
 | `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
 | 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks; `contract` entries with `operation` `REDIRECT` |
 | no storage module, no render, no HTTP client | the sections `storage`, `render`, `httpclient` are `null`; the `storage` ring is empty |
-| its WebSocket endpoint `/ws` | `connections` `open` and `close`; a `providers` controller `conformance.topics` whose `topics` hold `echo` |
+| its WebSocket endpoint `/ws` | `connections` `open` and `close`; console sessions; a `providers` controller `conformance.topics` whose `topics` hold `echo` |
 | an async module whose `OnInit` panics, and an async factory that never returns | the `providers` component `conformance.failedStorage`; a `failed` step, and `is_settled` left out, in `bootstrap` |
 
 The suite reads the app's origin from `OWLKEI_CONFORMANCE_DEVTOOLS_URL` (such as

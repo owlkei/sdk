@@ -6,14 +6,16 @@ import {
   type WebSocketLike,
 } from "../ws/client.js";
 import { OwlkeiError, errorBody } from "../ws/errors.js";
+import { consoleSocketOf, type ConsoleOptions } from "./console.js";
 import { DEFAULT_APP, appOrigin, checkedToken } from "./pairing.js";
+import { RUN_TOPIC, publishRun, runMessage, type RunRequest, type RunResult } from "./run.js";
+import { ignore, isRecord, utf8 } from "./values.js";
 
 const PATH = "/_owlkei/devtools";
 const PAIRING_PROTOCOL = "owlkei.bearer.";
 const GONE = 409;
 const RING_LIMIT = 100;
-
-const utf8 = new TextEncoder();
+const REQUEST_TIMEOUT_MS = 35_000;
 
 /** A section of the app's snapshot (spec S1). */
 export type SectionName =
@@ -368,6 +370,11 @@ export interface Bootstrap {
 export type DevtoolsWebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
 export interface DevtoolsOptions extends Omit<ClientOptions, "WebSocket"> {
+  /**
+   * Time a request waits for its answer. Default: 35,000 ms, since a run of up to 30 s holds back
+   * the other answers of its connection.
+   */
+  readonly requestTimeoutMs?: number;
   /** The app's origin, on a loopback host. Default: `http://localhost:3000`. */
   readonly app?: string;
   /** The pairing token, `okd1_` and 43 base64url characters. */
@@ -425,6 +432,20 @@ export interface Devtools {
   routeMetrics(window: MetricsWindow): Promise<RouteMetrics>;
   /** Calls `handler` with each tick's point (spec Q4); subscribes again after a reconnect. */
   onMetrics(handler: (point: MetricsPoint) => void): Promise<Subscription>;
+  /**
+   * Sends a request to a route of the app, in-process, and reads the whole answer (spec RH, RB). It
+   * carries no cookie and follows no redirect. The runs of one connection go one at a time. An
+   * `OwlkeiError` 422, 429 or 503 means nothing was sent to the app; a 409 that the request was
+   * answered but its body is gone.
+   */
+  run(request: RunRequest): Promise<RunResult>;
+  /**
+   * A `WebSocket` implementation whose connections are console sessions on the app's `WS.Path`
+   * (spec RC), for `new Client(url, { WebSocket: devtools.consoleSocket() })`; the URL is not used.
+   * `onerror` receives the app's reply when it refuses the session, and the event of a frame over
+   * 16,384 bytes, which is not delivered.
+   */
+  consoleSocket(options?: ConsoleOptions): WebSocketConstructor;
   /** Closes the connection for good. */
   close(): void;
 }
@@ -437,8 +458,6 @@ interface Stream {
   buffer: StreamEvent[] | undefined;
   isStarted: boolean;
 }
-
-const ignore = (): void => undefined;
 
 /**
  * Pairs with an app's devtools: the WebSocket offers `owlkei.v1` and `owlkei.bearer.<token>`, the
@@ -454,6 +473,7 @@ class DevtoolsClient implements Devtools {
   readonly #app: string;
   readonly #token: string;
   readonly #streams = new Set<Stream>();
+  #turn: Promise<unknown> = Promise.resolve();
   #isOpened = false;
 
   constructor(options: DevtoolsOptions) {
@@ -470,6 +490,7 @@ class DevtoolsClient implements Devtools {
       return new ctor(url, [protocol, bearer]);
     } as unknown as WebSocketConstructor;
     this.client = new Client(this.#app.replace(/^http/, "ws") + PATH, {
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
       ...rest,
       WebSocket: withToken,
     });
@@ -506,12 +527,14 @@ class DevtoolsClient implements Devtools {
   section(name: SectionName): Promise<unknown>;
   async section(name: SectionName): Promise<unknown> {
     await this.#ensure("snapshot");
-    try {
-      return await this.#readSection(name);
-    } catch (err) {
-      if (!(err instanceof OwlkeiError) || err.code !== GONE) throw err;
-      return this.#readSection(name);
-    }
+    return this.#inTurn(async () => {
+      try {
+        return await this.#readSection(name);
+      } catch (err) {
+        if (!(err instanceof OwlkeiError) || err.code !== GONE) throw err;
+        return this.#readSection(name);
+      }
+    });
   }
 
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription> {
@@ -652,9 +675,26 @@ class DevtoolsClient implements Devtools {
     });
   }
 
+  async run(request: RunRequest): Promise<RunResult> {
+    const message = runMessage(request);
+    await this.#ensure(RUN_TOPIC);
+    return this.#inTurn(() => publishRun(this.client, message));
+  }
+
+  consoleSocket(options: ConsoleOptions = {}): WebSocketConstructor {
+    return consoleSocketOf(this.client, options);
+  }
+
   close(): void {
     this.#streams.clear();
     this.client.close();
+  }
+
+  // The app keeps one text per connection, a section's or an answer's body (spec S4, RB1).
+  #inTurn<T>(read: () => Promise<T>): Promise<T> {
+    const turn = this.#turn.then(read);
+    this.#turn = turn.catch(ignore);
+    return turn;
   }
 
   async #ensure(topic: string): Promise<void> {
@@ -786,8 +826,4 @@ function asEvent(data: unknown): StreamEvent | undefined {
   return isRecord(data) && typeof data["seq"] === "number"
     ? (data as unknown as StreamEvent)
     : undefined;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

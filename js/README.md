@@ -66,7 +66,7 @@ already sent when it dropped reject with a `ConnectionError`.
 
 Reads the devtools of an app started with `IsDevtool: true` on the same machine
 ([spec](../spec/devtools/v1/README.md)): the hello, the snapshot by section, the live streams, the metrics,
-and running a job. The app prints a pairing link on its terminal,
+running a job, sending requests to the app and opening WebSocket sessions on it. The app prints a pairing link on its terminal,
 `https://devtools.owlkei.com/#app=http://localhost:3000&token=okd1_…`.
 
 ```ts
@@ -91,28 +91,37 @@ const series = await dt.metrics("1h"); // every point of the last hour, pages jo
 const table = await dt.routeMetrics("15m"); // every route with a request in the window
 await dt.onMetrics((point) => chart(point)); // one point every 10 s
 
+const answer = await dt.run({ method: "GET", path: "/notes" }); // a real request, in-process
+const ws = new Client("ws://app/ws", { WebSocket: dt.consoleSocket() }); // `Client` of @owlkei/sdk/ws
+
 dt.close();
 ```
 
 In a page without a bundler: `<script src="owlkei.devtools.min.js"></script>` defines
 `Owlkei.devtools`.
 
-| Name                                   | Does                                                                                                                                                                                                                                    |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parsePairing(link)`                   | reads `{ app, token }` from the link, its fragment or the fragment without `#`; a `TypeError` (without the token) for a missing member, a malformed token, or an `app` not on `localhost`, `127.0.0.1`, `[::1]`                         |
-| `parseStartupPanic(output)`            | reads `{ category, detail }` from what an app that did not start printed on its terminal; `null` when there is no startup panic; show `detail` as text, never as markup                                                                 |
-| `connect({ app?, token, ...options })` | opens `/_owlkei/devtools`, offering `owlkei.v1` and `owlkei.bearer.<token>`; `app` defaults to `http://localhost:3000`; the options are the `Client`'s                                                                                  |
-| `dt.hello()`                           | `GET /_owlkei/devtools` with `Authorization: Bearer <token>`: `protocol`, `owlkei`, `go`, `module`, `pid`, `started_at`, `topics`, `sections`                                                                                           |
-| `dt.section(name)`                     | the section's value (`null` when the app has none); starts again once when the server dropped the kept text (409); `contract`, `config`, `providers` and `bootstrap` are typed (`Contract`, `Config`, `Providers`, `Bootstrap`)         |
-| `dt.onChange(handler)`                 | `handler(section, value)` for each change of `modules`, `wiring`, `jobs`, `ws`, `bootstrap`; `value` is `undefined` when too large: read the section                                                                                    |
-| `dt.stream(name, handler, options?)`   | the events of `requests`, `errors`, `jobs`, `storage`, `connections` or `logs` (typed, `LogEvent`), once each in `seq` order; `recent: n` delivers the ring's newest `n` first; after a reconnect it reads the ring from its last `seq` |
-| `dt.recent(name, options?)`            | one read of a ring: `{ first, last, events, more }`, the events after `after`, at most `limit` (1 to 100); for `logs` also `logger_level`, the lowest level the app logs                                                                |
-| `dt.runJob(name)`                      | runs a job through its guards: `{ status, run_id? }`, `status` one of `started`, `running`, `unknown`, `stopping`, `pending`, `failed`                                                                                                  |
-| `dt.metrics(window, { afterS }?)`      | the app's series for `5m`, `15m`, `1h` or `6h` (spec Q2): `at_s` and one array per member under `http`, `runtime`, `ws`, the pages joined by `after_s`; with `afterS` only the newer points                                             |
-| `dt.routeMetrics(window)`              | the route table of a window (spec Q5): every row of every page, `total`, `unmatched`, `other` of the last page                                                                                                                          |
-| `dt.onMetrics(handler)`                | `handler(point)` with each tick's point (spec Q4); subscribes again after a reconnect                                                                                                                                                   |
-| `dt.client`                            | the `Client` underneath: `state`, `on("open" \| "reconnecting" \| "close" \| "error")`                                                                                                                                                  |
-| `dt.close()`                           | closes for good                                                                                                                                                                                                                         |
+| Name                                   | Does                                                                                                                                                                                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parsePairing(link)`                   | reads `{ app, token }` from the link, its fragment or the fragment without `#`; a `TypeError` (without the token) for a missing member, a malformed token, or an `app` not on `localhost`, `127.0.0.1`, `[::1]`                                                     |
+| `parseStartupPanic(output)`            | reads `{ category, detail }` from what an app that did not start printed on its terminal; `null` when there is no startup panic; show `detail` as text, never as markup                                                                                             |
+| `connect({ app?, token, ...options })` | opens `/_owlkei/devtools`, offering `owlkei.v1` and `owlkei.bearer.<token>`; `app` defaults to `http://localhost:3000`; the options are the `Client`'s                                                                                                              |
+| `dt.hello()`                           | `GET /_owlkei/devtools` with `Authorization: Bearer <token>`: `protocol`, `owlkei`, `go`, `module`, `pid`, `started_at`, `topics`, `sections`                                                                                                                       |
+| `dt.section(name)`                     | the section's value (`null` when the app has none); starts again once when the server dropped the kept text (409); `contract`, `config`, `providers` and `bootstrap` are typed (`Contract`, `Config`, `Providers`, `Bootstrap`)                                     |
+| `dt.onChange(handler)`                 | `handler(section, value)` for each change of `modules`, `wiring`, `jobs`, `ws`, `bootstrap`; `value` is `undefined` when too large: read the section                                                                                                                |
+| `dt.stream(name, handler, options?)`   | the events of `requests`, `errors`, `jobs`, `storage`, `connections` or `logs` (typed, `LogEvent`), once each in `seq` order; `recent: n` delivers the ring's newest `n` first; after a reconnect it reads the ring from its last `seq`                             |
+| `dt.recent(name, options?)`            | one read of a ring: `{ first, last, events, more }`, the events after `after`, at most `limit` (1 to 100); for `logs` also `logger_level`, the lowest level the app logs                                                                                            |
+| `dt.runJob(name)`                      | runs a job through its guards: `{ status, run_id? }`, `status` one of `started`, `running`, `unknown`, `stopping`, `pending`, `failed`                                                                                                                              |
+| `dt.metrics(window, { afterS }?)`      | the app's series for `5m`, `15m`, `1h` or `6h` (spec Q2): `at_s` and one array per member under `http`, `runtime`, `ws`, the pages joined by `after_s`; with `afterS` only the newer points                                                                         |
+| `dt.routeMetrics(window)`              | the route table of a window (spec Q5): every row of every page, `total`, `unmatched`, `other` of the last page                                                                                                                                                      |
+| `dt.onMetrics(handler)`                | `handler(point)` with each tick's point (spec Q4); subscribes again after a reconnect                                                                                                                                                                               |
+| `dt.run(request)`                      | sends `{ method, path, query?, host?, headers?, body?, timeoutMs? }` to the app and reads the whole answer: `end`, `code`, `headers`, `body` (`Uint8Array`), `id`, `trace`; no cookie jar, no redirect followed; never sent again by itself                         |
+| `dt.consoleSocket(options?)`           | a `WebSocket` implementation for `new Client(url, { WebSocket })`: each connection is a session on the app's own endpoint, opened with the `host` and `headers` given; the URL is not used; a frame of the app over 16,384 bytes goes to `onerror`, not `onmessage` |
+| `dt.client`                            | the `Client` underneath: `state`, `on("open" \| "reconnecting" \| "close" \| "error")`                                                                                                                                                                              |
+| `dt.close()`                           | closes for good                                                                                                                                                                                                                                                     |
+
+A run holds back the other answers of its connection, for up to 30 s: `requestTimeoutMs` is 35,000 here,
+and a page that must stay live during a run opens a second connection. A run can change the app's data, and
+its answer is the application's own text.
 
 The client stays subscribed to a topic it has read (a section, a ring, `run-job`), since the
 server answers a publish only on a subscribed topic. Events are collected only while a devtools

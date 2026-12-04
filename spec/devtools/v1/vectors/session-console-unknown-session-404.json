@@ -1,0 +1,44 @@
+{
+  "name": "console-unknown-session-404",
+  "kind": "session",
+  "description": "a frame sent to a session this connection did not open answers 404",
+  "rules": [
+    "RC5"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"console\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"console\",\"data\":{\"op\":\"send\",\"session\":\"0000000000000000\",\"text\":\"a\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 404,
+            "error": "Not Found",
+            "message": "Not Found",
+            "requestId": "@id"
+          }
+        }
+      }
+    }
+  ]
+}
