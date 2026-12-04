@@ -479,6 +479,7 @@ is present.
   |---|---|---|---|
   | `gate` | - | 503 | the route waits for an async module, whatever its state |
   | `redirect` | - | 307 | a redirect route; it has no other row |
+  | `stage` | `loadshed` | 503 | `loadshed` is on and the route can read a request body: every route of `POST`, `PUT`, `PATCH` and `DELETE`, or one that takes the raw request |
   | `user` | the user type as Go prints it | 303 on a page route, else 401; and 429 when the `auth` section has `api_keys` | the handler takes the user, or a rights guard is bound |
   | `guard` | the guard's name, as its `guard` span and the `controller` section name it (a generic type keeps its full type argument; a client may shorten it) | 403 for a rights guard (`auth.Role`, `auth.Permission`, `auth.Can`); the guard's own for one that declares (AN4) | per guard, in the route's guard order (global, module, controller). A guard that is neither has no row |
   | `input` | `owlkei.Input`, `owlkei.Form` or `owlkei.File` | `owlkei.Input` on a JSON route: 400, 413, 415; on a `SUBMIT_`: 400, 413, 415, 503. `owlkei.Form`, `owlkei.File`: 400, 413, 503 | the handler takes that type, or a pipe of it; `owlkei.Input` rows first |
