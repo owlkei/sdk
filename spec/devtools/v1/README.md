@@ -8,8 +8,9 @@ of Owlkei Go (sections T, G, V, S and L) and, for the metrics, design 0045 (sect
 this file is their transcription, and a change to it starts there.
 
 Rule numbers are the designs' (T token, G gate, V protocol, S snapshot and actions, L streams, H
-HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics), so a test or a
-bug report can cite them. Gaps in the numbering are rules that concern only the server.
+HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics, CT contract, AN
+predicted answers, SN seen answers, CF configuration, CK security check), so a test or a bug report
+can cite them. Gaps in the numbering are rules that concern only the server.
 
 - [Pairing](#pairing)
 - [Endpoint and gate](#endpoint-and-gate)
@@ -17,6 +18,7 @@ bug report can cite them. Gaps in the numbering are rules that concern only the 
 - [Snapshot and actions](#snapshot-and-actions)
 - [Streams](#streams)
 - [Metrics](#metrics)
+- [Contract and configuration](#contract-and-configuration)
 - [Clients](#clients)
 - [Test vectors](#test-vectors)
 - [Conformance app](#conformance-app)
@@ -96,7 +98,7 @@ down the endpoint answers 503 with `Connection: close`.
    "started_at":"2026-11-27T10:15:02Z",
    "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
              "metrics-routes"],
-   "sections":["pre_route","controller","modules","wiring","jobs"]}
+   "sections":["pre_route","controller","modules","wiring","jobs","contract","config"]}
   ```
   `owlkei` and `module` are empty when the build does not record them; `sections` lists the
   snapshot sections this app has, in the order of S1.
@@ -131,8 +133,8 @@ life of the app process, whether or not a client is attached.
 
 - **S1. Reading a section.** `publish` to `snapshot` takes `{"section": <name>, "id": <n>,
   "offset": <n>}`. `section` is required and is one of `pre_route`, `controller`, `render`,
-  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient` (another value: 422,
-  `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
+  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient`, `contract`, `config` (another
+  value: 422, `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
 - **S2. The reply.**
   ```json
   {"schema":1,"section":"controller","id":7,"size":183211,"offset":0,"text":"{\"http\":[…"}
@@ -151,7 +153,8 @@ life of the app process, whether or not a client is attached.
   client starts again at `offset` 0. Asking the same offset twice, before the last chunk, gives the
   same slice.
 - **S6.** A section's content is the app's devtool snapshot of that name (Owlkei Go's
-  `internal/devtool/README.md`); this protocol adds no field to it.
+  `internal/devtool/README.md`); this protocol adds no field to it. The sections `contract` and
+  `config` are specified in [Contract and configuration](#contract-and-configuration).
 - **S7. Changes.** A connection subscribed to `snapshot` receives
   ```json
   {"schema":1,"section":"modules","value":[{"name":"mail","state":"ready","is_async":true,"ready_after_ms":412}]}
@@ -395,6 +398,237 @@ durations whole microseconds (`…_us`), sizes bytes (`…_bytes`).
 - **Q8. Limits.** A reply's `data` is at most 49,152 bytes, an event's at most 8,192 bytes, with
   every counter at its largest value too.
 
+## Contract and configuration
+
+Two sections of the snapshot, read like every section (S1-S5). `contract` tells, per route, the
+answers the app can predict and the answers given since the app started; `config` is the
+configuration the app runs with.
+
+In `contract`, a member whose value is 0, false, empty text or an empty list is left out, except
+`status`, `count`, `answers`, `seen` and `routes`. In `config`, every member of a group that is on
+is present.
+
+### The `contract` section
+
+- **CT2. The section.** `contract` and `config` are the last sections of S1, and of the hello's
+  `sections` in every app that serves the devtools. No change event (S7) is sent for them: a client
+  reads `contract` again when it wants new counts.
+- **CT3. The value.**
+  ```json
+  {"since_s":1795940531,
+   "app":{"answers":[{"status":400,"from":"path"},{"status":400,"from":"stage","by":"hostcheck"},
+                     {"status":421,"from":"stage","by":"hostcheck"},{"status":403,"from":"stage","by":"csrf"},
+                     {"status":404,"from":"no-route"},{"status":405,"from":"no-route"}],
+          "seen":[{"status":404,"count":12},{"status":418,"count":1,"is_unpredicted":true}]},
+   "routes":[
+    {"id":"Qx3fZk0aB1cd","method":"PUT","route":"/notes/{id}","handler":"UPDATE_notes_BY_id",
+     "operation":"UPDATE","state":"ready",
+     "answers":[{"status":401,"from":"user","by":"accounts.User"},
+                {"status":403,"from":"guard","by":"auth.Permission"},
+                {"status":403,"from":"guard","by":"auth.Can[github.com/acme/shop/notes.Note]"},
+                {"status":400,"from":"input","by":"owlkei.Input"},
+                {"status":413,"from":"input","by":"owlkei.Input"},
+                {"status":415,"from":"input","by":"owlkei.Input"},
+                {"status":422,"from":"pipe","by":"notes.UpdateNote"},
+                {"status":200,"from":"handler"}],
+     "seen":[{"status":200,"count":120},{"status":401,"count":7},
+             {"status":404,"count":3,"is_unpredicted":true},{"status":500,"count":2},
+             {"status":429,"count":4,"is_before_handler":true,"is_unpredicted":true}],
+     "errors":[{"type":"*pgconn.PgError","count":1}],"panics":1}]}
+  ```
+  `since_s` is when counting started, as in the metrics (Q2).
+- **CT4. Entries.** One entry per component of the `controller` section, in that section's order,
+  except a `public/` file and the `/assets/*` route. `id` is that component's `id`; `handler` its
+  `handler` (the method's name, without its controller); `version` its `versioning.value`; `method`
+  its `http_method`; `route` is the pattern as the streams and the metrics write it (no trailing
+  slash, `/` kept).
+- **CT5. `operation`.** The first word of the handler's method name: `READ`, `CREATE`, `UPDATE`,
+  `MODIFY`, `DELETE`, `PREFLIGHT`, `RENDER`, `SUBMIT`, `SERVE`; `REDIRECT` for a redirect route.
+  The `GET` component of a `SUBMIT_x` without `RENDER_x` has `operation` `SUBMIT` and `method` `GET`.
+- **CT6. `state`.** `ready` for a route that does not wait for an async module; else its module's
+  state, `pending`, `ready` or `failed`, when the section is read.
+- **CT7. `seen`** and the members `seen_other`, `errors`, `errors_other`, `panics`, `is_untracked`:
+  [Seen answers](#seen-answers).
+- **CT8. Limits.** `route` is cut to 1,024 bytes, `handler` to 256, `by` and `type` to 128, each at
+  a UTF-8 boundary. `answers` holds at most 24 rows; `answers_cut` is the number left out, from the
+  end. Entries are added in order while the section's text is under 1,572,864 bytes; `routes_cut`
+  is the number of entries left out. The section's text is therefore always under S4's 2 MiB.
+- **CT9. Without metrics** every `seen` is empty, and `since_s` and `is_untracked` are left out; the
+  predicted answers are the same. An app that serves the devtools always has metrics.
+- **CT10. No value.** Every text of the section is a name fixed when the app starts (a pattern, a
+  handler, a layer, pipe or user type, a stage) or the Go type name of an error. No path, path
+  value, query, header, body, cookie, method token a client sent, error text, panic value, stack,
+  address, or request, trace or user ID.
+
+### Predicted answers
+
+- **AN1. A row** is `{"status": <int>, "from": <place>, "by": <name>}`; `by` is left out where the
+  tables below give none. Rows come in the order of AN2 and AN3; inside one place, by the order
+  given there, then by status ascending. Two rows equal in all three members are one row.
+- **AN2. `app.answers`**, what a request can get before a route's own chain:
+
+  | `from` | `by` | Statuses | When |
+  |---|---|---|---|
+  | `path` | - | 400 | always |
+  | `stage` | the stage's name as in `pre_route` | the stage's (AN4), in the stages' fixed order | for each stage that is on and declares |
+  | `no-route` | - | 404, 405 | always |
+
+- **AN3. A route's `answers`:**
+
+  | `from` | `by` | Statuses | When |
+  |---|---|---|---|
+  | `gate` | - | 503 | the route waits for an async module, whatever its state |
+  | `redirect` | - | 307 | a redirect route; it has no other row |
+  | `user` | the user type as Go prints it | 303 on a page route, else 401; and 429 when the `auth` section has `api_keys` | the handler takes the user, or a rights guard is bound |
+  | `guard` | the guard's name, as its `guard` span and the `controller` section name it (a generic type keeps its full type argument; a client may shorten it) | 403 for a rights guard (`auth.Role`, `auth.Permission`, `auth.Can`); the guard's own for one that declares (AN4) | per guard, in the route's guard order (global, module, controller). A guard that is neither has no row |
+  | `input` | `owlkei.Input`, `owlkei.Form` or `owlkei.File` | `owlkei.Input` on a JSON route: 400, 413, 415; on a `SUBMIT_`: 400, 413, 415, 503. `owlkei.Form`, `owlkei.File`: 400, 413, 503 | the handler takes that type, or a pipe of it; `owlkei.Input` rows first |
+  | `pipe` | the pipe's type, as its `pipe` span names it | 422 | per pipe parameter with a `Check` or `validate` tags, in parameter order |
+  | `static` | - | 206, 301, 304, 403, 404, 416 | a `SERVE_` route |
+  | `handler` | - | 200 | every route that is not a redirect route |
+
+- **AN4. Declarations.** `loadshed` 503; `hostcheck` 400, 421; `httpsredirect` 308, 400; `cors` 204,
+  403; `csrf` 403; the throttler's guard 429. `proxy`, `headers` and `compress` declare nothing.
+- **AN5. A route whose module is not ready** (`pending`, `failed`) has the `gate` row alone.
+- **AN6. A lower bound.** The list is what the framework can read before a request. A handler, a
+  user-written guard, interceptor, pipe `Transform`, middleware or filter can answer anything else,
+  a filter can rewrite a listed status, and an input read inside a handler's body adds no `input`
+  row. 500 (an unhandled error or a panic) is possible on every route and is never listed. A
+  handler that returns its own status may never answer the 200 row.
+
+### Seen answers
+
+- **SN1. Counted.** Every request the metrics count ([Metrics](#metrics)) on a route that has an
+  entry (CT4) adds 1 to one status of one table. The table is the one of the method (`HEAD` read as
+  `GET`), the route pattern and the handler.
+- **SN2. Versions, and before the handler.** The versions of one route are different handlers, so
+  each has its own table. A request with a route and no handler (a middleware answered, or the
+  route's module is not ready) is counted in the route's `before` table, which the versions of that
+  route share; its rows have `"is_before_handler": true` in each of their entries.
+- **SN3. No route.** A request without a route (a stage's answer, 400 for the path, 404, 405, a
+  global middleware) is counted in the table of `app.seen`.
+- **SN4. Statuses per table.** A table holds 12 distinct statuses. A request with a thirteenth adds
+  to the table's `other`; `seen_other` is the sum of `other` of the entry's own table and of its
+  `before` table.
+- **SN5. Handlers per route.** Tables exist for the first 4 handlers of a method and pattern. A
+  later version's entry has `"is_untracked": true` and an empty `seen`; so does every entry of a
+  route the metrics do not track (H2). `routes_untracked` is the number of such
+  entries.
+- **SN6. Lifetime.** Counts grow from the app's start until the process ends, whether or not a
+  client is attached; nothing is windowed, reset or written to disk.
+- **SN7. Failures.** Where the app logs `UnhandledError` for an HTTP request, the table of that
+  request counts the error's type name (SN8). Where it logs `UnhandledPanic`, the table counts one
+  panic. A table holds 4 distinct type names; another adds to `errors_other`. An entry's `errors`
+  (by count descending, then name), `errors_other` and `panics` are the sums over its own table and
+  the `before` table. They are the records' counts: an exception answered with 500, a request whose
+  client left and an error a user filter answered are in the 500 row and in neither.
+- **SN8. The type name** is the Go type of the first error in the chain (at most 8 steps) that is
+  not a wrapper or a plain text error of Go's `fmt` and `errors` packages; when every one is, the
+  type of the error itself. `fmt.Errorf("load: %w", &pgconn.PgError{})` gives `*pgconn.PgError`;
+  `errors.New("x")` gives `*errors.errorString`. Cut to 128 bytes.
+- **SN9. Marked.** A row has `"is_unpredicted": true` when its status is 400 or more, is not 500,
+  and is the status of no row of the entry's `answers` (for `app.seen`: of `app.answers`), the rows
+  counted by `answers_cut` included.
+- **SN10. Rows.** `seen` lists the statuses counted at least once: the entry's own rows by status
+  ascending, then the `before` rows by status ascending. A route without a request has
+  `"seen": []`.
+- **SN11. Nothing lost, nothing twice.** With concurrent requests, the sum of a table's counts and
+  its `other` equals the requests counted in it.
+
+### The `config` section
+
+- **CF2. The value** (an app with pages, a WebSocket endpoint, `Hosts`, `Headers`, `CSRF` off on
+  purpose):
+  ```json
+  {"app":{"startup_timeout_ms":30000,"is_access_log":true,"is_devtool":true,"is_devtool_remote":false},
+   "server":{"port":3000,"shutdown_timeout_ms":30000,"is_h2c":false,
+             "tls":{"state":"on","source":"files","min_version":"1.2"},
+             "read_header_timeout_ms":5000,"read_timeout_ms":30000,"write_timeout_ms":30000,
+             "idle_timeout_ms":75000,"max_header_bytes":65536,
+             "max_connections":2730,"max_connections_per_address":682,"max_connections_source":"default"},
+   "http":{"max_body_bytes":10485760,"max_input_bytes":1048576,"serve_dirs":["downloads"]},
+   "render":{"state":"on","dir":"web","is_reload":true,"has_layout":false},
+   "ws":{"state":"on","path":"/ws","max_memory":268435456,"max_memory_source":"default",
+         "max_connections":2978,"max_connections_source":"memory","max_connections_per_ip":32,
+         "max_memory_per_ip":33554432,"max_lifetime":"24h0m0s"},
+   "versioning":{"state":"on","type":"header","key":"X-API-Version","default_version":"1"},
+   "proxy":{"state":"off"},
+   "hosts":["app.example.com"],
+   "origins":["https://app.example.com"],
+   "load_shed":{"state":"on","mode":"adaptive","max_in_flight":0,"max_queue":64},
+   "https_redirect":{"state":"off"},
+   "headers":{"state":"on","values":{"Content-Security-Policy":"default-src 'self'; …",
+              "Cross-Origin-Embedder-Policy":"-","Cross-Origin-Opener-Policy":"same-origin",
+              "Cross-Origin-Resource-Policy":"same-origin","Permissions-Policy":"camera=(), …",
+              "Referrer-Policy":"no-referrer","Strict-Transport-Security":"max-age=63072000; includeSubDomains",
+              "X-Frame-Options":"DENY"}},
+   "cors":{"state":"off"},
+   "csrf":{"state":"disabled"},
+   "compress":{"state":"on","min_size_bytes":1024},
+   "security_check":{"missing":["auth-https","devtool"],"unguarded":[],"unguarded_subscribe":[],
+                     "module_guards":[],"version_guards":[],"is_cut":false}}
+  ```
+- **CF3. Rules of the members.** Every member of CF2 is always present. A group that can be off has
+  `state`: `on`, `off`, or `disabled` for `headers` and `csrf` turned off on purpose; a group that
+  is not `on` has `state` alone. `hosts` and `origins` are `[]` when not set. Values are the
+  resolved ones: a default where the option was left zero, `-1` for `http.max_body_bytes` without a
+  limit, `max_input_bytes` the limit `Input` really has (the lower of the two limits). In
+  `headers.values`, `"-"` is a header that is not sent. `versioning.type` is `query`, `header`,
+  `media-type` or `custom`. `server.tls.source` is `files`, `config` or `files+config`;
+  `min_version` is `1.0` to `1.3`. `load_shed.mode` is `fixed` or `adaptive`; `max_in_flight` is the
+  option as written. `proxy` is always `off` here, since an app with `Proxy` serves no devtools; its
+  other members are `mode` (`proxies`, `hops`), `trusted`, `hops`, `header` (`x-forwarded`,
+  `forwarded`) and `is_host_forwarded`.
+- **CF4. The allow list.** Each option of the app (`AppOptions`) is in this table; an option that is
+  not here is not sent.
+
+  | Option | Member, or why it is hidden |
+  |---|---|
+  | `Logger` | hidden: a code value |
+  | `StartupTimeout`, `IsAccessLog`, `IsDevtool`, `IsDevtoolRemote` | `app.startup_timeout_ms`, `app.is_access_log`, `app.is_devtool`, `app.is_devtool_remote` |
+  | `Server.Port`, `Server.ShutdownTimeout`, `Server.IsH2C` | `server.port`, `server.shutdown_timeout_ms`, `server.is_h2c` |
+  | `Server.TLS.CertFile` | hidden: a file path; `server.tls.source` says a file is used |
+  | `Server.TLS.KeyFile` | hidden: the path of the private key |
+  | `Server.TLS.Config` | hidden: it holds key material; only its `MinVersion` is read, into `server.tls.min_version` |
+  | `HTTP.MaxBodyBytes`, `HTTP.MaxInputBytes`, `HTTP.ServeDirs` | `http.max_body_bytes`, `http.max_input_bytes`, `http.serve_dirs` (as written) |
+  | `Render.FS` | hidden: a code value; `render.state` says it is set |
+  | `Render.Dir`, `Render.IsReload` | `render.dir`, `render.is_reload` |
+  | `Render.Layout` | hidden: a code value; `render.has_layout` |
+  | `WS.Path`, `WS.MaxMemory`, `WS.MaxConnections`, `WS.MaxConnectionsPerIP`, `WS.MaxLifetime` | `ws.path`, `ws.max_memory`, `ws.max_connections`, `ws.max_connections_per_ip`, `ws.max_lifetime` |
+  | `Versioning.Type`, `Versioning.Key`, `Versioning.DefaultVersion` | `versioning.type`, `versioning.key`, `versioning.default_version` |
+  | `Versioning.Extractor` | hidden: a code value; `type` `custom` says it exists |
+  | `Proxy.TrustedProxies`, `Proxy.TrustedHops`, `Proxy.Header`, `Proxy.IsHostForwarded` | `proxy.trusted`, `proxy.hops`, `proxy.header`, `proxy.is_host_forwarded` |
+  | `Hosts`, `Origins` | `hosts`, `origins` |
+  | `LoadShed.IsEnabled`, `LoadShed.MaxInFlight`, `LoadShed.MaxQueue` | `load_shed.state`, `load_shed.max_in_flight`, `load_shed.max_queue` |
+  | `HTTPSRedirect.IsEnabled`, `HTTPSRedirect.Host`, `HTTPSRedirect.Port` | `https_redirect.state`, `https_redirect.host`, `https_redirect.port` |
+  | `Headers.IsEnabled`, `Headers.IsDisabled` | `headers.state` |
+  | `Headers.ContentSecurityPolicy` and the seven other header fields | `headers.values["<the header's name>"]` |
+  | `CORS.IsEnabled` | `cors.state` |
+  | `CORS.AllowMethods`, `CORS.AllowHeaders`, `CORS.ExposeHeaders`, `CORS.MaxAge`, `CORS.IsAllowCredentials`, `CORS.IsAllowPrivateNetwork` | `cors.allow_methods`, `cors.allow_headers`, `cors.expose_headers`, `cors.max_age_s`, `cors.is_allow_credentials`, `cors.is_allow_private_network` |
+  | `CSRF.IsEnabled`, `CSRF.IsDisabled` | `csrf.state` |
+  | `Compress.IsEnabled`, `Compress.MinSize` | `compress.state`, `compress.min_size_bytes` |
+
+  Members with no option of their own: `server.tls.state`, `server.tls.source`,
+  `server.tls.min_version`, the four `server.…_timeout_ms` that have no option,
+  `server.max_header_bytes`, the three `server.max_connections…`, `render.state`,
+  `render.has_layout`, `ws.state`, `ws.max_memory_source`, `ws.max_connections_source`,
+  `ws.max_memory_per_ip`, `versioning.state`, `proxy.state`, `proxy.mode`, `load_shed.mode`, and
+  `security_check`.
+- **CF5. Same values as the other sections.** The members of `headers`, `cors`, `https_redirect`,
+  `compress` and `hosts` and `load_shed.mode` are the values the `pre_route` section sends; `ws` has
+  the members of `options` in the `ws` section, with the same values. `origins` is the set `cors`
+  shows as `allow_origins`.
+- **CF6. `server` limits.** The four timeouts and `max_header_bytes` are the ones the app's server
+  runs with. `max_connections` and `max_connections_per_address` bound its open connections;
+  `max_connections_source` is what decided them: `memory` (the memory limit), `default` (no memory
+  limit) or `files` (the open file limit).
+- **CF8. Limits.** A list holds at most 256 entries, each cut to 256 bytes; a header value is cut to
+  8,192 bytes. The section is under 512 KiB; a usual app's is under 4 KiB.
+- **CK2. `security_check`.** `missing`: the names of the app's `SecurityCheck` warning, in its order
+  (`[]` when nothing is missing). `unguarded`, `unguarded_subscribe`, `module_guards`,
+  `version_guards`: the full lists behind the warning's attributes, sorted as there, each at most
+  256 names; `is_cut` is true when a list was cut. The names' meanings are Owlkei Go's `README.md` ›
+  The `SecurityCheck` warning; a client shows a name it does not know as it is.
+
 ## Clients
 
 What every client of this repository does with the rules above:
@@ -432,9 +666,10 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 | What | Used by |
 |---|---|
 | one job, `tick` (`SCHEDULE_EVERY_1_HOUR_tick`), that returns at once | `run-job` `started`, a `jobs` `run` event, a `snapshot` change of `jobs` |
-| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal` |
+| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `contract` entry with a 500 row and the error's type |
+| `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted` |
 | `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
-| 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks |
+| 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks; `contract` entries with `operation` `REDIRECT` |
 | no storage module, no render, no HTTP client | the sections `storage`, `render`, `httpclient` are `null`; the `storage` ring is empty |
 | its WebSocket endpoint `/ws` | `connections` `open` and `close` |
 

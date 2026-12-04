@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   OwlkeiError,
   connect,
+  type ContractRoute,
   type Devtools,
   type MetricsPoint,
   type SectionName,
@@ -27,6 +28,8 @@ const SECTIONS: readonly SectionName[] = [
   "storage",
   "jobs",
   "httpclient",
+  "contract",
+  "config",
 ];
 
 function inbox<T>(fits: (value: T) => boolean): {
@@ -87,7 +90,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(13);
+      expect(vectors.length).toBeGreaterThanOrEqual(15);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -113,6 +116,7 @@ describe.skipIf(app === undefined)(
         "metrics-routes",
       ]);
       expect(hello.sections).toContain("jobs");
+      expect(hello.sections.slice(-2)).toEqual(["contract", "config"]);
     });
 
     it("refuses the hello with a wrong token: 401", async () => {
@@ -134,6 +138,44 @@ describe.skipIf(app === undefined)(
       const controller = (await dt.section("controller")) as { http: unknown[] };
       expect(controller.http.length).toBeGreaterThan(200);
       expect(await dt.section("storage")).toBeNull();
+    });
+
+    it("reads the configuration the app runs with (CF2, CK2)", async () => {
+      const config = await dt.section("config");
+      expect(config?.app.is_devtool).toBe(true);
+      expect(config?.ws).toMatchObject({ state: "on", path: "/ws" });
+      expect(config?.render).toEqual({ state: "off" });
+      expect(config?.security_check.missing).toContain("devtool");
+    });
+
+    it("reads the contract: predicted answers, and the ones given (CT3, SN7, SN9)", async () => {
+      const requests = await watch(
+        dt,
+        "requests",
+        (e) => e["route"] === "/boom" || e["route"] === "/conflict",
+      );
+      try {
+        expect((await fetch(`${origin}/boom`)).status).toBe(500);
+        await requests.next("requests: /boom");
+        expect((await fetch(`${origin}/conflict`)).status).toBe(409);
+        await requests.next("requests: /conflict");
+      } finally {
+        await requests.stop();
+      }
+      const contract = await dt.section("contract");
+      const route = (path: string): ContractRoute | undefined =>
+        contract?.routes.find((r) => r.route === path);
+      const boom = route("/boom");
+      expect(boom?.seen.map((s) => [s.status, s.is_unpredicted])).toEqual([[500, undefined]]);
+      expect(boom?.errors?.[0]?.type).toBe("*errors.errorString");
+      const conflict = route("/conflict");
+      expect(conflict?.answers).toEqual([{ status: 200, from: "handler" }]);
+      expect(conflict?.seen.map((s) => [s.status, s.is_unpredicted])).toEqual([[409, true]]);
+      expect(route("/chunk/0")).toMatchObject({
+        operation: "REDIRECT",
+        answers: [{ status: 307, from: "redirect" }],
+      });
+      expect(contract?.app.answers).toContainEqual({ status: 404, from: "no-route" });
     });
 
     it("streams a request with its route pattern", async () => {
