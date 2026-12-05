@@ -1,0 +1,61 @@
+{
+  "name": "env-unknown",
+  "kind": "session",
+  "description": "a variable of the process the app does not declare answers as one that does not exist",
+  "rules": [
+    "EN2",
+    "EN5"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"env\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"env\",\"data\":{\"key\":\"PATH\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "unknown"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"env\",\"data\":{\"key\":\"ZZ_NONE\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "unknown"
+          }
+        }
+      }
+    }
+  ]
+}

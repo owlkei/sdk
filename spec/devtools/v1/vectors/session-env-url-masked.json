@@ -1,0 +1,44 @@
+{
+  "name": "env-url-masked",
+  "kind": "session",
+  "description": "a URL with a password leaves as its length",
+  "rules": [
+    "MK2",
+    "EN5"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"env\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"env\",\"data\":{\"key\":\"CONFORMANCE_URL\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "masked",
+            "length": 43
+          }
+        }
+      }
+    }
+  ]
+}

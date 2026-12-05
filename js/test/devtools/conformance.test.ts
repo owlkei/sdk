@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   OwlkeiError,
   connect,
+  type CacheKeys,
   type ContractRoute,
   type Devtools,
   type LogEvent,
@@ -33,6 +34,9 @@ const SECTIONS: readonly SectionName[] = [
   "config",
   "providers",
   "bootstrap",
+  "cache",
+  "env",
+  "throttler",
 ];
 
 function inbox<T>(fits: (value: T) => boolean): {
@@ -93,7 +97,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(25);
+      expect(vectors.length).toBeGreaterThanOrEqual(38);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -108,8 +112,10 @@ describe.skipIf(app === undefined)(
       const hello = await dt.hello();
       expect(hello.protocol).toBe(1);
       expect([...hello.topics].sort()).toEqual([
+        "cache",
         "connections",
         "console",
+        "env",
         "errors",
         "jobs",
         "logs",
@@ -120,9 +126,18 @@ describe.skipIf(app === undefined)(
         "run-request",
         "snapshot",
         "storage",
+        "throttler",
       ]);
       expect(hello.sections).toContain("jobs");
-      expect(hello.sections.slice(-4)).toEqual(["contract", "config", "providers", "bootstrap"]);
+      expect(hello.sections.slice(-7)).toEqual([
+        "contract",
+        "config",
+        "providers",
+        "bootstrap",
+        "cache",
+        "env",
+        "throttler",
+      ]);
     });
 
     it("refuses the hello with a wrong token: 401", async () => {
@@ -210,6 +225,64 @@ describe.skipIf(app === undefined)(
       } finally {
         await sub.unsubscribe();
       }
+    });
+
+    it("pages the cache's keys, each listed once, and holds no value in its section (CA1, CA3)", async () => {
+      const keys: string[] = [];
+      let cursor: number | undefined = 0;
+      while (cursor !== undefined) {
+        const page: CacheKeys = await dt.cacheKeys({ cursor, limit: 1 });
+        keys.push(...(page.entries ?? []).map((e) => e.key));
+        cursor = page.next;
+      }
+      expect(keys.sort()).toEqual(["greeting", "mode", "profile"]);
+      const cache = await dt.section("cache");
+      expect(cache).toMatchObject({ backend: "memory", entries: 3 });
+      expect(JSON.stringify(cache)).not.toContain("greeting");
+    });
+
+    it("writes a cache key, and refuses a value of 8 bytes (CA6)", async () => {
+      const result = await dt.cacheSet("zz-client", "info", { ttlMs: 60_000 });
+      expect(result).toMatchObject({ status: "stored", size: 4 });
+      const read = await dt.cacheGet("zz-client");
+      expect(read).toMatchObject({ status: "found", kind: "text", value: "info" });
+      expect(read.ttl_ms).toBeGreaterThan(0);
+      expect((await dt.cacheDelete("zz-client")).status).toBe("deleted");
+      const err = await dt.cacheSet("zz-client", "12345678").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OwlkeiError);
+      expect((err as OwlkeiError).fields).toHaveProperty("value");
+    });
+
+    it("lists the declared configuration keys, and shows only a harmless value (EN1, EN5)", async () => {
+      const env = await dt.section("env");
+      expect(env?.keys.map((k) => [k.key, k.source, k.is_secret])).toEqual([
+        ["CONFORMANCE_MODE", "load", undefined],
+        ["CONFORMANCE_NAME", "load", undefined],
+        ["CONFORMANCE_PASSWORD", "load", true],
+        ["CONFORMANCE_URL", "load", undefined],
+      ]);
+      expect(await dt.envValue("CONFORMANCE_MODE")).toMatchObject({ value: "production" });
+      expect(await dt.envValue("CONFORMANCE_NAME")).toEqual({
+        schema: 1,
+        status: "masked",
+        length: 3,
+      });
+    });
+
+    it("reads a throttler and the state of a client it counted (TH1, TH4)", async () => {
+      await fetch(`${origin}/limited`);
+      const throttler = await dt.section("throttler");
+      const [item] = throttler?.items ?? [];
+      expect(item).toMatchObject({
+        kind: "http",
+        limit: 2,
+        window_ms: 3_600_000,
+        backend: "memory",
+      });
+      expect(item?.bound).toEqual(["limitedRoutes.READ_limited"]);
+      const state = await dt.throttlerKey(item?.id ?? 0, "127.0.0.1");
+      expect(state.status).toBe("found");
+      expect(state.remaining).toBeLessThan(2);
     });
 
     it("streams a request with its route pattern", async () => {

@@ -32,6 +32,20 @@ export {
   type StreamName,
 } from "./devtools.js";
 export { type ConsoleOptions } from "./console.js";
+export {
+  type CacheEntry,
+  type CacheFailure,
+  type CacheKeys,
+  type CacheResult,
+  type CacheSection,
+  type CacheValue,
+  type EnvKey,
+  type EnvSection,
+  type EnvValue,
+  type ThrottlerItem,
+  type ThrottlerKey,
+  type ThrottlerSection,
+} from "./inspectors.js";
 export { type RunRequest, type RunResult } from "./run.js";
 export { parsePairing, type Pairing } from "./pairing.js";
 export { parseStartupPanic, type StartupPanic } from "./startup-panic.js";

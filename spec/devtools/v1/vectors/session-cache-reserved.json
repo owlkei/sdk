@@ -1,0 +1,79 @@
+{
+  "name": "cache-reserved",
+  "kind": "session",
+  "description": "a key of the app's sessions or of a throttler is never read, written or deleted, whatever its case or prefix",
+  "rules": [
+    "MK5",
+    "CA8"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"cache\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"auth:s1:zz\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "reserved"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"cache\",\"data\":{\"op\":\"set\",\"key\":\"shop:AUTH:S1:zz\",\"value\":\"x\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "reserved"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"cache\",\"data\":{\"op\":\"delete\",\"key\":\"Rl:Fw:2/3600000:192.0.2.1\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "reserved"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "name": "env-value",
+  "kind": "session",
+  "description": "a value that is one harmless form is shown",
+  "rules": [
+    "MK2",
+    "EN5"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"env\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"env\",\"data\":{\"key\":\"CONFORMANCE_MODE\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "value",
+            "value": "production"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "name": "cache-get-masked",
+  "kind": "session",
+  "description": "a JSON value comes without its secret member and its free text; a text only when it is one harmless form",
+  "rules": [
+    "MK2",
+    "MK3",
+    "CA5"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"cache\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"profile\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "found",
+            "size": 35,
+            "kind": "json",
+            "value": "{\"name\":\"[MASKED string 3]\",\"password\":\"[MASKED]\"}",
+            "masked": 2
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"mode\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "found",
+            "size": 10,
+            "kind": "text",
+            "value": "production"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"greeting\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "found",
+            "size": 5,
+            "kind": "text",
+            "masked": 1
+          }
+        }
+      }
+    }
+  ]
+}

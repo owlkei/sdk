@@ -1,0 +1,80 @@
+{
+  "name": "throttler-key-none",
+  "kind": "session",
+  "description": "a client without a request has its whole limit; a key that is no address is invalid; an unknown id",
+  "rules": [
+    "TH3",
+    "TH4"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"throttler\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"throttler\",\"data\":{\"id\":1,\"key\":\"192.0.2.1\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "none",
+            "remaining": 2
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"throttler\",\"data\":{\"id\":1,\"key\":\"zz\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "invalid"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"throttler\",\"data\":{\"id\":99,\"key\":\"192.0.2.1\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "unknown"
+          }
+        }
+      }
+    }
+  ]
+}

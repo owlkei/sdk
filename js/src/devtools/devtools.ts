@@ -7,6 +7,17 @@ import {
 } from "../ws/client.js";
 import { OwlkeiError, errorBody } from "../ws/errors.js";
 import { consoleSocketOf, type ConsoleOptions } from "./console.js";
+import {
+  inspect,
+  type CacheKeys,
+  type CacheResult,
+  type CacheSection,
+  type CacheValue,
+  type EnvSection,
+  type EnvValue,
+  type ThrottlerKey,
+  type ThrottlerSection,
+} from "./inspectors.js";
 import { DEFAULT_APP, appOrigin, checkedToken } from "./pairing.js";
 import { RUN_TOPIC, publishRun, runMessage, type RunRequest, type RunResult } from "./run.js";
 import { ignore, isRecord, utf8 } from "./values.js";
@@ -32,7 +43,10 @@ export type SectionName =
   | "contract"
   | "config"
   | "providers"
-  | "bootstrap";
+  | "bootstrap"
+  | "cache"
+  | "env"
+  | "throttler";
 
 /** A live stream of the app (spec L1-L5, L7). */
 export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections" | "logs";
@@ -394,6 +408,9 @@ export interface Devtools {
   section(name: "config"): Promise<Config | null>;
   section(name: "providers"): Promise<Providers>;
   section(name: "bootstrap"): Promise<Bootstrap>;
+  section(name: "cache"): Promise<CacheSection | null>;
+  section(name: "env"): Promise<EnvSection | null>;
+  section(name: "throttler"): Promise<ThrottlerSection | null>;
   section(name: SectionName): Promise<unknown>;
   /** Calls `handler` with each section's new value (`undefined` when too large to carry). */
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription>;
@@ -446,6 +463,31 @@ export interface Devtools {
    * 16,384 bytes, which is not delivered.
    */
   consoleSocket(options?: ConsoleOptions): WebSocketConstructor;
+  /**
+   * Reads one page of the cache's keys (spec CA2, CA3): `limit` 1 to 500, default 200. Ask again
+   * with `cursor` set to the page's `next` until it has none.
+   */
+  cacheKeys(options?: {
+    readonly cursor?: number;
+    readonly limit?: number;
+    readonly prefix?: string;
+  }): Promise<CacheKeys>;
+  /** Reads one cache value, masked (spec CA5). An app without a cache rejects with a 404. */
+  cacheGet(key: string): Promise<CacheValue>;
+  /**
+   * Writes a text to the app's cache (spec CA6), without an expiry by default. It never evicts: a
+   * write without room is `failed`, `reason` `full`.
+   */
+  cacheSet(key: string, value: string, options?: { readonly ttlMs?: number }): Promise<CacheResult>;
+  /** Deletes a key of the app's cache (spec CA7). */
+  cacheDelete(key: string): Promise<CacheResult>;
+  /** Reads one configuration value, masked unless it is a harmless form (spec EN5). */
+  envValue(key: string): Promise<EnvValue>;
+  /**
+   * Reads what the throttler `id` would answer a client now, without counting a request (spec TH3,
+   * TH4). `key` is the client's IP address, or the key of a throttler with a custom one.
+   */
+  throttlerKey(id: number, key: string): Promise<ThrottlerKey>;
   /** Closes the connection for good. */
   close(): void;
 }
@@ -524,6 +566,9 @@ class DevtoolsClient implements Devtools {
   section(name: "config"): Promise<Config | null>;
   section(name: "providers"): Promise<Providers>;
   section(name: "bootstrap"): Promise<Bootstrap>;
+  section(name: "cache"): Promise<CacheSection | null>;
+  section(name: "env"): Promise<EnvSection | null>;
+  section(name: "throttler"): Promise<ThrottlerSection | null>;
   section(name: SectionName): Promise<unknown>;
   async section(name: SectionName): Promise<unknown> {
     await this.#ensure("snapshot");
@@ -683,6 +728,37 @@ class DevtoolsClient implements Devtools {
 
   consoleSocket(options: ConsoleOptions = {}): WebSocketConstructor {
     return consoleSocketOf(this.client, options);
+  }
+
+  async cacheKeys(
+    options: { readonly cursor?: number; readonly limit?: number; readonly prefix?: string } = {},
+  ): Promise<CacheKeys> {
+    return (await inspect(this.client, "cache", { ...options, op: "keys" })) as CacheKeys;
+  }
+
+  async cacheGet(key: string): Promise<CacheValue> {
+    return (await inspect(this.client, "cache", { op: "get", key })) as CacheValue;
+  }
+
+  async cacheSet(
+    key: string,
+    value: string,
+    options: { readonly ttlMs?: number } = {},
+  ): Promise<CacheResult> {
+    const data = { op: "set", key, value, ttl_ms: options.ttlMs };
+    return (await inspect(this.client, "cache", data)) as CacheResult;
+  }
+
+  async cacheDelete(key: string): Promise<CacheResult> {
+    return (await inspect(this.client, "cache", { op: "delete", key })) as CacheResult;
+  }
+
+  async envValue(key: string): Promise<EnvValue> {
+    return (await inspect(this.client, "env", { key })) as EnvValue;
+  }
+
+  async throttlerKey(id: number, key: string): Promise<ThrottlerKey> {
+    return (await inspect(this.client, "throttler", { id, key })) as ThrottlerKey;
   }
 
   close(): void {

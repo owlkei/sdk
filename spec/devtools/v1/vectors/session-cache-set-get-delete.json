@@ -1,0 +1,121 @@
+{
+  "name": "cache-set-get-delete",
+  "kind": "session",
+  "description": "a value set is read back, then deleted; a second delete finds nothing",
+  "rules": [
+    "CA5",
+    "CA6",
+    "CA7"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"cache\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"cache\",\"data\":{\"op\":\"set\",\"key\":\"zz-vector\",\"value\":\"debug\",\"ttl_ms\":60000}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "stored",
+            "size": 5
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"zz-vector\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "found",
+            "size": 5,
+            "ttl_ms": "@any",
+            "kind": "text",
+            "value": "debug"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"cache\",\"data\":{\"op\":\"delete\",\"key\":\"zz-vector\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "deleted"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"5\",\"topic\":\"cache\",\"data\":{\"op\":\"delete\",\"key\":\"zz-vector\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "5",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "missing"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"6\",\"topic\":\"cache\",\"data\":{\"op\":\"get\",\"key\":\"zz-vector\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "6",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "missing"
+          }
+        }
+      }
+    }
+  ]
+}
