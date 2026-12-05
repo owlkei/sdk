@@ -969,8 +969,9 @@ as its type and length.
   | `json` | a JSON object or array of at most 64 levels | its compact encoding with sorted members, masked as below |
   | `text` | anything else | the text when it is plain, else nothing |
 
-  In `json`: the value of a member with a secret name, whatever its type, is `"[MASKED]"`; a number, a
-  boolean or `null` elsewhere is kept; a string elsewhere is kept when plain, else it is
+  In `json`: the value of a member with a secret name, whatever its type, is `"[MASKED]"`; a
+  boolean or `null` elsewhere is kept; a number elsewhere is kept when plain (at most 12 digits), else it is
+  `"[MASKED number <its length>]"`; a string elsewhere is kept when plain, else it is
   `"[MASKED string <its bytes>]"`; a member name is kept when it is a letter then `A-Za-z0-9_-`, at most
   32 bytes with at most 2 digits, else it is `"[MASKED <n>]"`, `n` counting the masked names of that
   object from 1.
