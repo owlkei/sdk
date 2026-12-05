@@ -9,8 +9,10 @@ this file is their transcription, and a change to it starts there.
 
 Rule numbers are the designs' (T token, G gate, V protocol, S snapshot and actions, L streams, H
 HTTP series, W runtime and WebSocket points, N slots and windows, Q metrics topics, CT contract, AN
-predicted answers, SN seen answers, CF configuration, CK security check), so a test or a bug report
-can cite them. Gaps in the numbering are rules that concern only the server.
+predicted answers, SN seen answers, CF configuration, CK security check, PV provider graph, BT
+bootstrap timeline, PF startup panics, RX runs inside the app, RH request runner, RB its answer's
+body, RC WebSocket console, RL limits, RD differences, MK masking, AC inspector topics, CA cache, EN
+configuration keys, TH throttlers), so a test or a bug report can cite them. Gaps in the numbering are rules that concern only the server.
 
 - [Pairing](#pairing)
 - [Endpoint and gate](#endpoint-and-gate)
@@ -19,6 +21,10 @@ can cite them. Gaps in the numbering are rules that concern only the server.
 - [Streams](#streams)
 - [Metrics](#metrics)
 - [Contract and configuration](#contract-and-configuration)
+- [Provider graph and bootstrap timeline](#provider-graph-and-bootstrap-timeline)
+- [Runners](#runners)
+- [Inspectors](#inspectors)
+- [Startup panics](#startup-panics)
 - [Clients](#clients)
 - [Test vectors](#test-vectors)
 - [Conformance app](#conformance-app)
@@ -81,14 +87,20 @@ down the endpoint answers 503 with `Connection: close`.
   | Topic | `subscribe` | `publish` |
   |---|---|---|
   | `snapshot` | `ack`; then change events (S7) | reads a section (S1-S5) |
-  | `requests`, `errors`, `jobs`, `storage`, `connections` | `ack`; then the stream's events ([Streams](#streams)) | reads the ring (V7) |
+  | `requests`, `errors`, `jobs`, `storage`, `connections`, `logs` | `ack`; then the stream's events ([Streams](#streams)) | reads the ring (V7) |
   | `run-job` | `ack`; no event | runs a job (S8) |
   | `metrics` | `ack`; then one event per tick (Q4) | reads a window of the app's series (Q2, Q3) |
   | `metrics-routes` | `ack`; no event | reads a window per route (Q5, Q6) |
+  | `run-request` | `ack`; no event | sends a request to the app (RH), or reads more of its answer's body (RB2) |
+  | `console` | `ack`; then the frames of every console session (RC6) | opens, uses or closes a session (RC2-RC4) |
+  | `cache` | `ack`; no event | lists, reads, writes or deletes cache keys (CA2-CA8) |
+  | `env` | `ack`; no event | reads one configuration value (EN5) |
+  | `throttler` | `ack`; no event | reads the state of one client (TH3, TH4) |
 
   Any other topic answers 404. A connection subscribes before it publishes (409 `Not subscribed`
   otherwise), as on any `owlkei.v1` topic.
-- **V4. Limits.** 4 devtools connections per app. An event's `data` is at most 8,192 bytes. A
+- **V4. Limits.** 4 devtools connections per app. An event's `data` is at most 8,192 bytes
+  (24,576 on `console`). A
   `reply` is at most 49,152 bytes of `data`. A snapshot chunk is at most 24,576 bytes of text. A
   section's text is at most 2 MiB (S4).
 - **V5. Hello.** `GET /_owlkei/devtools` without `Upgrade`, after the gate, answers 200
@@ -97,8 +109,10 @@ down the endpoint answers 503 with `Connection: close`.
   {"protocol":1,"owlkei":"v0.9.0","go":"go1.27","module":"github.com/acme/shop","pid":4242,
    "started_at":"2026-11-27T10:15:02Z",
    "topics":["snapshot","requests","errors","jobs","storage","connections","run-job","metrics",
-             "metrics-routes"],
-   "sections":["pre_route","controller","modules","wiring","jobs","contract","config"]}
+             "metrics-routes","logs","run-request","console",
+             "cache","env","throttler"],
+   "sections":["pre_route","controller","modules","wiring","jobs","contract","config",
+               "providers","bootstrap"]}
   ```
   `owlkei` and `module` are empty when the build does not record them; `sections` lists the
   snapshot sections this app has, in the order of S1.
@@ -112,7 +126,9 @@ down the endpoint answers 503 with `Connection: close`.
   `events` are the ring's events with `seq` greater than `after`, oldest first, at most `limit`,
   and as many as fit V4; `more` tells that some were left out; `first` and `last` are the lowest
   and highest `seq` the ring holds (both 0 for an empty ring). `first > after + 1` means events
-  were lost.
+  were lost. The reply of `logs` has one more member, `logger_level`: the lowest level the app's
+  logger writes (`debug`, `info`, `warn`, `error` or `fatal`), or `none` when the app uses a logger
+  the devtools can't follow; its `logs` stream is then always empty.
 - **V8. Order.** The events of one stream reach a connection in `seq` order. `seq` starts at 1 per
   stream and grows by 1 per stored event for the life of the app process. A client that subscribes
   and then reads the ring drops the events it already has, by `seq`.
@@ -123,7 +139,7 @@ down the endpoint answers 503 with `Connection: close`.
 Events are collected only while a client is attached (a devtools connection is open, or an MCP
 session is live) and for 30 s after the last one left; a unit that began before is not collected.
 The rings hold, at most: `requests` 256 events or 512 KiB, `errors` 128 or 512 KiB, `jobs` 64 or
-128 KiB, `storage` 128 or 128 KiB, `connections` 128 or 64 KiB; the oldest is dropped first. When
+128 KiB, `storage` 128 or 128 KiB, `connections` 128 or 64 KiB, `logs` 512 or 512 KiB; the oldest is dropped first. When
 collection stops the rings are emptied; `seq` keeps counting. Each stream stores at most 50 events
 per second (burst 100): an event over the rate is dropped and the next stored one carries
 `"skipped": <count>`. Metrics ([Metrics](#metrics)) are the exception: they are collected for the
@@ -133,8 +149,8 @@ life of the app process, whether or not a client is attached.
 
 - **S1. Reading a section.** `publish` to `snapshot` takes `{"section": <name>, "id": <n>,
   "offset": <n>}`. `section` is required and is one of `pre_route`, `controller`, `render`,
-  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient`, `contract`, `config` (another
-  value: 422, `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
+  `modules`, `wiring`, `ws`, `auth`, `storage`, `jobs`, `httpclient`, `contract`, `config`,
+  `providers`, `bootstrap`, `cache`, `env`, `throttler` (another value: 422, `fields.section` rule `oneof`). `offset` defaults to 0; `id` is required when `offset` is not 0.
 - **S2. The reply.**
   ```json
   {"schema":1,"section":"controller","id":7,"size":183211,"offset":0,"text":"{\"http\":[…"}
@@ -146,7 +162,7 @@ life of the app process, whether or not a client is attached.
 - **S4. The kept text.** A request with `offset` 0 encodes the section then and gives it a new `id`
   (a counter per app). When the text is longer than one chunk the app keeps it for this connection:
   one kept text per connection, released when its last chunk was sent, when a new `offset` 0
-  request replaces it, or when the connection closes. A text over 2 MiB answers `error` 413
+  request or a run (RB1) replaces it, or when the connection closes. A text over 2 MiB answers `error` 413
   `Payload Too Large`; a text the devtools budget can't hold now answers 503 with `retryAfter` 1.
 - **S5.** A request with an `offset` above 0 is answered from the kept text when `section` and `id`
   match and `offset` is at most `size`; otherwise `error` 409 `Snapshot text is gone`, and the
@@ -154,16 +170,19 @@ life of the app process, whether or not a client is attached.
   same slice.
 - **S6.** A section's content is the app's devtool snapshot of that name (Owlkei Go's
   `internal/devtool/README.md`); this protocol adds no field to it. The sections `contract` and
-  `config` are specified in [Contract and configuration](#contract-and-configuration).
+  `config` are specified in [Contract and configuration](#contract-and-configuration), `providers` and
+  `bootstrap` in [Provider graph and bootstrap timeline](#provider-graph-and-bootstrap-timeline),
+  `cache`, `env` and `throttler` in [Inspectors](#inspectors).
 - **S7. Changes.** A connection subscribed to `snapshot` receives
   ```json
   {"schema":1,"section":"modules","value":[{"name":"mail","state":"ready","is_async":true,"ready_after_ms":412}]}
   ```
-  for the sections `modules`, `wiring`, `jobs` and `ws`. `value` is the section's whole new value,
+  for the sections `modules`, `wiring`, `jobs`, `ws` and `bootstrap`. `value` is the section's whole new value,
   left out when its encoding is over 32,768 bytes (the client reads the section again). Triggers: a
   module's state changes (`modules`, `wiring`); a job run starts, ends or is skipped (`jobs`); a
   connection of the app's WebSocket endpoint opens or closes, or one of its messages completes
-  (`ws`). A section is published at most once per 250 ms and only when it differs from the value
+  (`ws`); a step of the app's start is recorded after the start returned, or an async import ends
+  (`bootstrap`). A section is published at most once per 250 ms and only when it differs from the value
   last published. The other sections are read on demand; their live facts are the streams.
 - **S8. `run-job`.** `publish` with `{"name": <job name>}` (required, at most 64 bytes) replies
   `{"schema":1,"status":"started","run_id":"9f86d081884c7d65"}`. `status` is `started`, `running`
@@ -174,8 +193,8 @@ life of the app process, whether or not a client is attached.
 
 ## Streams
 
-Common members of every event: `schema` (1), `seq`, `at` (the unit's end, UTC, RFC 3339 with
-milliseconds), and `skipped` when events were dropped before it. Durations are whole microseconds
+Common members of every event: `schema` (1), `seq`, `at` (the unit's end, or the time of a log
+record; UTC, RFC 3339 with milliseconds), and `skipped` when events were dropped before it. Durations are whole microseconds
 (`duration_us`) unless named otherwise. A member without a value is left out.
 
 - **L1. `requests`.** One event per HTTP request and per WebSocket `subscribe`, `publish` or
@@ -243,11 +262,37 @@ milliseconds), and `skipped` when events were dropped before it. Durations are w
   | `close` | a connection ended | `connection`, `code` (the close code, 1006 without a close frame), `cause` (`peer`, `lost`, `timeout`, `protocol`, `policy`, `budget`, `slow`, `lifetime`, `shutdown`, `shutdown-abort`, `internal`, `auth`), `duration_ms` |
 
   No address, no user, no topic.
-- **L6. No value.** No event holds a path, a concrete topic, a query string, a header, a cookie, a
+- **L6. No value.** No event of a stream holds a path, a concrete topic, a query string, a header, a cookie, a
   body, a form or message value, a parameter value, a statement argument, a row value, a client
-  address, a user ID, a session or an API key. The members holding text the framework did not
-  write are `error`, `panic` and `stack` (the application's own words, as its log prints them) and
-  `statement` (source text). A client shows them as text, never as markup.
+  address, a user ID, a session or an API key, unless the application wrote it into one of the
+  members holding text the framework did not write: `error`, `panic` and `stack`, the `name` and
+  `fields` of a `logs` event (the application's own words, as its log prints them) and `statement`
+  (source text). A client shows them as text, never as markup.
+- **L7. `logs`.** One event per record the app's logger writes, at or above the logger's level. The
+  access log's lines are not in the stream (`requests` is their devtools form), nor are the
+  devtools' own records. A client filters by `level`; the stream itself has no filter.
+
+  | Member | Value |
+  |---|---|
+  | `level` | `debug`, `info`, `warn`, `error` or `fatal` |
+  | `name` | the record's message: the record's name for the framework's records (`UnhandledError`), the application's text for its own; at most 256 bytes |
+  | `id`, `trace_id` | the request ID and the trace ID of the unit that logged; `id` equals the `id` of the unit's `requests` and `errors` events |
+  | `route`, `handler` | the matched pattern (`/notes/{id}`, a topic pattern, a job name), never a path, and the handler |
+  | `fields` | an object: the record's other fields in the line's order, with the values the JSON log line has after masking (a masked one reads `[REDACTED]`); a text over 2,048 bytes is cut and ends with `[TRUNCATED]` |
+  | `fields_dropped` | fields left out: the last ones of a `fields` over 6,144 bytes, or all of them when the event would pass 8,192 bytes |
+
+  `id`, `trace_id`, `route` and `handler` are at most 512 bytes each. Control and bidirectional
+  control characters are always `\u` escapes. `seq` orders the stream; the `at` of two records
+  written at once may differ from that order. The last 50 events of the burst are kept for `warn`,
+  `error` and `fatal`: a flood of `debug` and `info` records is dropped first, and counted in
+  `skipped`.
+
+  ```json
+  {"schema":1,"seq":1042,"at":"2026-12-04T10:15:02.123Z","level":"error","name":"UnhandledError",
+   "id":"9f86d081884c7d65","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736",
+   "route":"/notes/{id}","handler":"NoteController.READ_notes_BY_id",
+   "fields":{"method":"GET","error":"sql: no rows in result set"}}
+  ```
 
 ## Metrics
 
@@ -410,8 +455,8 @@ is present.
 
 ### The `contract` section
 
-- **CT2. The section.** `contract` and `config` are the last sections of S1, and of the hello's
-  `sections` in every app that serves the devtools. No change event (S7) is sent for them: a client
+- **CT2. The section.** `contract` and `config` follow `httpclient` in S1, and are in the hello's
+  `sections` of every app that serves the devtools. No change event (S7) is sent for them: a client
   reads `contract` again when it wants new counts.
 - **CT3. The value.**
   ```json
@@ -630,6 +675,463 @@ is present.
   256 names; `is_cut` is true when a list was cut. The names' meanings are Owlkei Go's `README.md` ›
   The `SecurityCheck` warning; a client shows a name it does not know as it is.
 
+## Provider graph and bootstrap timeline
+
+Two more sections of the snapshot, read like every section (S1-S5). `providers` is the app's
+dependency graph: every module, provider and controller, and what each field was injected with.
+`bootstrap` is the app's start, step by step.
+
+In both, a member whose value is 0, false, empty text or an empty list is left out, except
+`modules`, `components`, `steps`, `module`, `to`, `at_us`, and `duration_us` where BT2 gives one.
+
+### The `providers` section
+
+- **PV2. The sections.** `providers` and `bootstrap` follow `config` in S1. Both are in the
+  hello's `sections` of every app that serves the devtools, and never have the text `null`.
+- **PV3. The value:**
+  ```json
+  {"modules":[{"name":"httpclient","is_global":true},
+              {"name":"httpadapter.NewModule"},
+              {"name":"main.NewAppModule","is_root":true,"imports":[0,1]}],
+   "components":[
+    {"kind":"provider","type":"httpclient.Service","package":"go.owlkei.com/owlkei/modules/httpclient",
+     "module":0,"is_global":true},
+    {"kind":"provider","type":"memory.TaskRepository","package":"example.com/tasks/infrastructure/memory","module":1},
+    {"kind":"provider","type":"webhook.Notifier","package":"example.com/tasks/infrastructure/webhook","module":1,
+     "fields":[{"name":"HTTP","to":0,"scope":"global"}]},
+    {"kind":"provider","type":"usecase.CreateTask","package":"example.com/tasks/usecase","module":1,
+     "fields":[{"name":"Tasks","port":"domain.TaskRepository","to":1,"scope":"own"}]},
+    {"kind":"controller","type":"httpadapter.TaskController","package":"example.com/tasks/adapter/http","module":1,
+     "fields":[{"name":"Create","to":3,"scope":"own"}],"routes":["Qx3fZk0aB1cd"]}]}
+  ```
+- **PV4. `modules`.** One entry per module, in the order the app discovers them (a module comes after
+  the modules it imports; the root is last when the start returns). `name` is the module's name, as
+  the `modules` and `wiring` sections print it. `state` is `pending` or `failed`, left out when the
+  module is ready. `is_global` is its `IsGlobal`; `is_root` is true for the module given to `Create`.
+  `imports` are the indexes of the modules it imports, `Imports` first, then `AsyncImports`, in the
+  listed order; a module factory counts as the module it returned and is absent until it returned. A
+  module an async factory returns later, and the modules that one imports, are appended: an index
+  never changes after `Create()` returned.
+- **PV5. `components`.** For each module in order: its providers in the order of `Providers(...)`,
+  then its controllers in the order of `Controllers(...)`. A type listed by several modules is one
+  component, of the first of them in `modules`. `kind` is `provider` or `controller`. `type` is the
+  type as Go prints it (`usecase.CreateTask`); `package` is its import path; `module` is the index of
+  its module. `is_global` is true for a provider every module can inject: a module that lists it has
+  `IsGlobal` or is the root. Components are appended like modules; an index never changes after
+  `Create()` returned.
+- **PV6. `fields`.** One entry per exported field of the component's struct that the framework fills,
+  in declaration order; `name` is the field's name (an embedded field: its type's name). The first
+  row that applies:
+
+  | The field's type | Entry |
+  |---|---|
+  | a provider type in the module's scope | `to`: that provider's component; `scope`: `own` when the component's module lists the provider, else `import` |
+  | a provider type every module can inject | `to`; `scope` `global` |
+  | `log.Logger`, `owlkei.Publisher` | `builtin`: `logger`, `publisher` |
+  | an interface with a provider behind it | `port`: the interface as Go prints it; `to`: the provider behind it; `scope` by the same three cases |
+  | an interface that waits for an async module | `port` alone |
+  | anything else (a setting, an interface set at declaration, an unexported field) | no entry |
+
+  A provider that is both imported and global has `scope` `import`. `to` is left out when its
+  component was cut (PV9). A field whose provider comes from an async factory that has not returned yet
+  has no entry until it did.
+- **PV7. A controller's handlers.** `routes`: the `id`s of the `controller` section's components this
+  controller serves (its redirect routes and the `GET` of a `SUBMIT_` without `RENDER_` included), in
+  that section's order. `topics`: the `pattern`s of the `ws` section's topics it handles, sorted.
+  `jobs`: the `name`s of its jobs in the `jobs` section, sorted. A controller that waits for an async
+  module has them from the start, like its routes.
+- **PV8. No value.** Every text is a name fixed when the program was built: a module name, a type, an
+  import path, a field name, a route `id`, a topic pattern, a job name. No field value, no provider
+  value, no option, no address.
+- **PV9. Limits.** A name is cut to 256 bytes at a UTF-8 boundary. A list inside one module or one
+  component (`imports`, `fields`, `routes`, `topics`, `jobs`) holds at most 256 entries; that object
+  then has `"is_cut": true`. `modules` holds at most 2,048 entries (`modules_cut`: the number left
+  out). Components are added in order while the section's text is under 1,572,864 bytes;
+  `components_cut` is the number left out. An index that points at an entry left out is left out. The
+  text is therefore under S4's 2 MiB.
+- **PV10. One read is one view.** Every index of a text is valid in that text. No change event is sent
+  for `providers`; it can differ from the last read only after a `modules` or `wiring` change event
+  (S7).
+
+### The `bootstrap` section
+
+- **BT1. The value** (an async module that answered at the third attempt):
+  ```json
+  {"started_at":"2026-12-04T09:12:01.123Z","create_us":4120,"is_settled":true,
+   "steps":[
+    {"kind":"init","name":"main.NewAppModule","module":1,"at_us":310,"duration_us":0},
+    {"kind":"factory","name":"warehouse.NewModule","module":2,"at_us":3900,"duration_us":3004211,
+     "is_async":true,"attempts":2},
+    {"kind":"init","name":"warehouse.NewModule","module":2,"at_us":3008300,"duration_us":0},
+    {"kind":"ready","name":"warehouse.NewModule","module":2,"at_us":3008420},
+    {"kind":"init","name":"stock.NewModule","module":0,"at_us":3008500,"duration_us":0},
+    {"kind":"ready","name":"stock.NewModule","module":0,"at_us":3008910}]}
+  ```
+  `started_at` is the start of `Create()`, UTC with milliseconds. `create_us` is the time from there to
+  the return of `Create()`, left out while it runs.
+- **BT2. A step** is recorded when it ends, and `steps` keeps that order. `at_us` is the time from the
+  start of `Create()` to the step's start (for `ready` and `failed`: the instant). `duration_us` is
+  present, also when 0, for `factory`, `init` and `on_ready`. `module` is the module's index in the
+  `modules` of `providers` (PV4) and `name` its name; a step about an async import that has no module
+  yet has `name` alone, the label the `modules` section gives it. A client skips a step whose `kind`
+  it does not know.
+- **BT3. `factory`.** One per call of a module factory. `name` is the function's name without the
+  directory of its import path (`warehouse.NewModule`); `module` is the module it returned. `is_async`
+  is true for a factory of an `AsyncImports` entry, or imported by a module of one. `attempts` is the
+  number of failed `owlkei.Retry` attempts while the call ran. `result` is left out when it returned a
+  module, else `error` (an error, or a nil module) or `panic`. A factory in `Imports` that fails stops
+  the app, so only an async step has a `result`. A call that ends because the app is stopping records
+  nothing.
+- **BT4. `init`.** One per module, the first time the app initialises it, in the order the `OnInit`
+  hooks run: every module that is ready at `Create()`, and an async module when it is built.
+  `duration_us` is the time of its `OnInit` hook, 0 for a module without one. The `storage.Register`
+  module is initialised before every other module: its duration also holds opening the database and
+  applying the migrations, and no other step's duration holds it. An `OnInit` that panics in an async
+  module has `result` `panic`.
+- **BT5. `on_ready`.** One per module that has an `OnReady` hook, when the hook returned; a hook of an
+  async module that panicked has `result` `panic`.
+- **BT6. `ready`, `failed`.** For a module that was `pending` during `Create()`: one step when its state
+  changes, per row the state has in the `modules` section (each of its modules, or the label while it
+  has none). A module ready at `Create()` has none: its `init` step is its mark. The cause of a
+  `failed` step is the `last_error` of the `modules` section.
+- **BT7. Bounds.** `steps` holds the first 4,096 steps; `steps_cut` counts the later ones. The number of
+  steps is fixed by the app's code: no request and no retry adds one.
+- **BT8. `is_settled`** is true when `Create()` returned and every async import ended: `steps` will not
+  grow. An app without `AsyncImports` has it from the return of `Create()`.
+- **BT9. No value.** A step holds a kind, a function or module name, numbers and `result`. No error
+  text, no panic value, no stack, no option.
+- **BT10. Changes.** `bootstrap` sends change events (S7): for a step recorded after `Create()` returned,
+  and for an async import that ended.
+
+## Runners
+
+A paired client can send any request to the app (`run-request`) and open WebSocket sessions on the
+app's own endpoint (`console`). Both enter the app as a client's connection does, under the address of
+the devtools connection that asked: the same stages, middlewares, guards, pipes, filters, throttlers
+and limits, traced and counted as any request. What the answer holds, bodies and frames included, is
+kept in no stream.
+
+- **RX2. No network.** A run opens no socket: it reaches this app only. `host` fills the `Host` header,
+  no redirect is followed, no name is resolved.
+- **RX3. The client the app sees** has the addresses and the TLS state of the devtools connection.
+  Nothing else of that connection reaches the app: not its token, cookies, `Origin` or other headers.
+- **RX4. Not the devtools.** Every form of a path under `/_owlkei/` answers the run 404.
+- **RX6. Sent or not.** An `error` answer to a run means nothing was sent to the app. A `reply` means
+  the request was written to the app, whatever `end` says.
+
+### The request runner
+
+- **RH1.** `publish` to `run-request` runs one request and replies when it ended. The other messages of
+  the connection wait meanwhile: a client that wants two runs at once uses two connections.
+- **RH2. Input.** A wrong member answers 422 with `fields`:
+
+  | Member | Rule | `fields` rule |
+  |---|---|---|
+  | `method` | required; `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS` | `required`, `oneof` |
+  | `path` | required; 1 to 2,048 bytes; starts with `/`; every byte in `0x21`-`0x7E`, none of `?` `#` | `required`, `maxlength`, `path` |
+  | `query` | at most 4,096 bytes; every byte in `0x21`-`0x7E`, no `#`; sent after `?` when not empty | `maxlength`, `query` |
+  | `host` | a host name with an optional port; default: the `Host` of the devtools connection | `host` |
+  | `headers` | a list of at most 64 strings `Name: value`, 8,192 bytes in all | `maxlength`, `header` |
+  | | not a header the runner sets, in any case: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Expect`, `Trailer`, `TE`, `Keep-Alive`, `Proxy-Connection`, `HTTP2-Settings` | `reserved` |
+  | `body` or `body_base64` | UTF-8 text, or standard padded base64; at most 32,768 bytes once decoded; not both | `maxlength`, `base64`, `exclusive` |
+  | `timeout_ms` | 100 to 30,000; default 10,000 | `min`, `max` |
+
+  The path and the query go out as written (`/a/../b`, `/%2e%2e/`): the app answers them as it answers
+  the network.
+- **RH3. What is sent**: the request line, `Host`, each header in the given order, `Content-Length` when
+  `body` or `body_base64` is present, the body. No `User-Agent`, `Accept`, `Origin`, `Cookie` or other
+  header is added.
+- **RH5. `end`**: `complete` (the whole answer was read), `body-limit` (the body is longer than 262,144
+  bytes: the first ones are kept), `timeout` (`timeout_ms` passed) or `aborted` (the app ended the
+  connection first, its answer is not HTTP or has a head over 65,536 bytes, or the app stops). With
+  `timeout` and `aborted`, `code`, `headers` and the body read so far are present when the head was
+  read.
+- **RH6. The reply**:
+  ```json
+  {"schema":1,"end":"complete","code":200,
+   "headers":["Content-Type: application/json","X-Request-Id: 9f86d081884c7d65"],
+   "body":"eyJpZCI6M30=","body_size":8,"duration_us":1830,"id":"9f86d081884c7d65",
+   "trace":{"schema":1,"seq":1042,"id":"9f86d081884c7d65"}}
+  ```
+  `headers`: the answer's fields, sorted by name, the values of one name in their order, without
+  `Transfer-Encoding` and `Connection: close`; at most 64 lines and 8,192 bytes, else
+  `is_headers_cut`. `body`: base64 of the first 18,432 bytes; `body_size`: the bytes kept; `body_id`:
+  present when there are more (RB). `id`: the answer's `X-Request-Id`. A false, zero or empty member is
+  left out.
+- **RH7. `trace`** is the whole `requests` event (L1) of the run. It is left out when the stream did not
+  keep it or the reply would pass V4; header lines are then cut too when it still would.
+
+### The answer's body
+
+- **RB1.** A body of more than 18,432 bytes is kept for the asking connection in the place of S4's text,
+  and gets a `body_id`. A later run, or a section read at `offset` 0, replaces it.
+- **RB2.** `publish` to `run-request` with `{"body_id": <n>, "offset": <k>}` runs nothing and replies
+  `{"schema":1,"body_id":7,"body_size":40000,"offset":18432,"body":"…"}`: base64 of at most 18,432 bytes
+  from `offset`. The body is complete when `offset` plus the decoded length equals `body_size`; that
+  chunk releases it. An unknown `body_id`, or an `offset` over `body_size`, answers `error` 409
+  `Response body is gone`.
+
+### The WebSocket console
+
+- **RC1.** A session is one client connection to the app's WebSocket endpoint: it passes the handshake
+  and is counted, limited and closed as any connection.
+- **RC2. `op` `open`**: `{"op":"open","host":…,"headers":[…]}`, both optional, as in RH2 with every
+  `Sec-WebSocket-*` name reserved too. The reply's `status`:
+
+  | `status` | When | Other members |
+  |---|---|---|
+  | `open` | the app accepted the connection | `session` (16 hex), `connection` (its ID in the `connections` stream) |
+  | `refused` | the app answered otherwise, or not within 5 s | `code` (the HTTP status), `id` (its `X-Request-Id`), absent without an answer |
+  | `unavailable` | the app has no WebSocket endpoint | - |
+- **RC3. `op` `send`**: `{"op":"send","session":…,"text":…}`, or `"binary"` with base64 (one of the two,
+  at most 32,768 bytes once decoded), writes one frame as given, valid `owlkei.v1` or not, and replies
+  `{"schema":1,"status":"sent"}`; `closed` when the write failed, which ends the session.
+- **RC4. `op` `close`** closes the session with 1000 and replies `{"schema":1,"status":"closed"}`.
+- **RC5.** A session belongs to the connection that opened it: `send` and `close` from another one, or
+  with an unknown or ended `session`, answer `error` 404. It is closed (1001) when its owner's
+  connection ends.
+- **RC6. Events.** Every connection subscribed to `console` receives, for every session:
+  ```json
+  {"schema":1,"session":"5f2c9a0d11e4b7a3","kind":"frame","frame":"text","size":14,"data":"eyJ0eXBlIjoiYWNrIn0="}
+  {"schema":1,"session":"5f2c9a0d11e4b7a3","kind":"close","code":1001}
+  ```
+  `frame` is `text` or `binary`; `data` is base64 of the first 16,384 bytes, with `is_cut` when the frame
+  is longer (`size` is its whole length). The frames of a session come in the app's order, then one
+  `close` event with the code that ended it (1006 without a close frame). An event can come before the
+  `reply` to the `open` of its session.
+- **RC7.** Over 50 frames per second and session (burst 100) a frame is dropped, and the session's next
+  event carries `skipped`, the number dropped. Console events are in no ring.
+
+### Limits and differences
+
+- **RL1.**
+
+  | Limit of the app | Value | Over it |
+  |---|---|---|
+  | runs in flight | 4 | `error` 503, `retryAfter` 1 |
+  | runs started | 10 per second, burst 20 | `error` 429, `retryAfter` 1 |
+  | console sessions | 4 | `error` 429 |
+  | memory for answers and sessions | the devtools budget | `error` 503, `retryAfter` 1 |
+- **RL3. Shutdown.** When the app stops, a new run or session answers 503, the runs in flight end
+  `aborted` and the sessions close with 1001.
+- **RD. Differences from a request of the network.**
+
+  | | A request from the network | A run or a console session |
+  |---|---|---|
+  | Transport | a TCP or TLS connection; HTTP/1.1 or HTTP/2 | an in-memory connection; always HTTP/1.1; one request per connection |
+  | Connection bound of the app | counted | not counted; RL1 bounds it |
+  | Client and local address, TLS | the socket's | the devtools connection's (RX3) |
+  | Cookies | the browser's jar | only the `Cookie` header given; `Set-Cookie` is returned, never stored or sent again |
+  | `Origin`, `Referer`, `Sec-Fetch-*`, `User-Agent` | the browser sets them | only when given: a run is a `curl`, not a browser, for CORS, CSRF and the `Origin` check |
+  | Redirects | a browser follows them | never followed: the 3xx is the answer |
+  | Sizes and time | the app's body limit; the whole answer | 32,768 bytes; the first 262,144 bytes; 30 s |
+  | Shutdown | drained | canceled at once (RL3) |
+  | `/_owlkei/` | the devtools | 404 (RX4) |
+  | Framing | `Transfer-Encoding`, `Connection: close` visible | not listed (RH6) |
+
+## Inspectors
+
+A paired client can look into the app's cache, the configuration keys it declares and its throttlers:
+a section for each (S1), without any value, and a topic of the same name for one key at a time. A value
+leaves the app only as the answer to a request for its key, after masking; a configuration value under a
+secret name never does.
+
+A member whose value is 0, false or empty is left out, except `status`, `entries`, `keys` (the list of
+`env`, the count of `throttler`), `items`, `size`, `limit`, `allowed`, `refused` and `remaining`.
+
+### Masking
+
+The rule is an allow list: a text is shown only when all of it is one harmless form. Anything else leaves
+as its type and length.
+
+- **MK1. Secret names.** A name is secret when it holds, in any ASCII case and anywhere in it, one of
+  `PASS`, `PW`, `PSW`, `PIN`, `CODE`, `SECRET`, `TOKEN`, `KEY`, `CRED`, `AUTH`, `SESSION`, `COOKIE`,
+  `SIGN`, `SALT`, `PRIVATE`, `CERT`, `DSN`, `JWT`, `BEARER`, `HOOK`, `OTP`, `SEED`. Nothing under such a
+  name is shown, not even a number or a length.
+- **MK2. Plain text.** A text is plain when it is at most 64 bytes, ASCII, and the whole of it is one of:
+
+  | Form | Exactly |
+  |---|---|
+  | empty | `""` |
+  | number | an optional `-`, 1 to 12 digits, optionally `.` and 1 to 6 digits |
+  | word | in any ASCII case, one of `true false yes no on off null none`, `development dev production prod staging test local`, `trace debug info warn warning error fatal`, `json text pretty`, `sqlite postgres mysql redis memory file`, `http https tcp`, `enabled disabled`, `localhost`, `utc` |
+  | duration | one to three of: 1 to 6 digits and `ns`, `us`, `ms`, `s`, `m` or `h` |
+  | size | 1 to 6 digits, optionally `.` and 1 to 3 digits, then `B`, `KB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB` or `TiB` in any ASCII case |
+  | date | `2026-12-04`, or an RFC 3339 time |
+  | host | a word of the list, an IP address without a zone, or 2 to 8 labels of 1 to 63 of `a-z0-9-` that neither start nor end with `-`, the last one 2 to 24 letters; then optionally `:` and a port 1 to 65535 (`[…]:port` for IPv6) |
+  | URL | `http://`, `https://`, `ws://` or `wss://`, a host as above, optionally one final `/` |
+- **MK3. Cache values.** The first row that applies gives the `kind`:
+
+  | `kind` | The value | What is shown |
+  |---|---|---|
+  | `large` | over 65,536 bytes | nothing |
+  | `binary` | not UTF-8, or holding a control character other than tab, LF, CR | nothing |
+  | `json` | a JSON object or array of at most 64 levels | its compact encoding with sorted members, masked as below |
+  | `text` | anything else | the text when it is plain, else nothing |
+
+  In `json`: the value of a member with a secret name, whatever its type, is `"[MASKED]"`; a
+  boolean or `null` elsewhere is kept; a number elsewhere is kept when plain (at most 12 digits), else it is
+  `"[MASKED number <its length>]"`; a string elsewhere is kept when plain, else it is
+  `"[MASKED string <its bytes>]"`; a member name is kept when it is a letter then `A-Za-z0-9_-`, at most
+  32 bytes with at most 2 digits, else it is `"[MASKED <n>]"`, `n` counting the masked names of that
+  object from 1.
+- **MK4. The limit of the rule.** A secret that is itself a harmless form under a name MK1 does not know
+  (`LUCKY=4821`, a numeric code as a segment of a cache key) is shown.
+- **MK5. Reserved keys.** A cache key is reserved when it holds, in any ASCII case, at its start or after
+  any prefix, `auth:` followed by one to three letters, one digit and `:` (the app's sessions and
+  sign-ins), or `rl:` followed by `fw:`, `sw:`, `tb:` or `ws:` (its throttlers).
+- **MK6. Names of cache keys.** A listed key is split at `:`. A segment is kept when it is a label (`a-z`,
+  then `a-z0-9_-`, at most 16 bytes with at most 2 digits) or 1 to 12 digits. Any other segment, and every
+  segment after a label with a secret name, is `[MASKED]`: `user:42` stays, `session:42` is
+  `session:[MASKED]`.
+
+### The topics
+
+- **AC1.** `subscribe` answers `error` 404 when the app does not have the cache module, the configuration
+  module or a throttler.
+- **AC2.** Every reply has a `status`. An outcome is a `status`; `error` is 422 (V6), 404, 429, or a
+  failure of the devtools themselves.
+- **AC3. Order for `cache`:** a wrong input (422), a reserved key (`reserved`), the write rate (429), then
+  the cache. `set` and `delete` together are limited to 20 per second per app (burst 20); past it `error`
+  429 with `retryAfter` 1.
+- **AC4. `failed`** has a `reason`: `timeout` (a cache of the app's own did not answer within 2 s),
+  `backend` (it returned an error, whose text is never sent), `too-large` (the entry is over the cache's
+  limit), and those of CA6.
+
+### The cache
+
+- **CA1. The section `cache`:**
+  ```json
+  {"backend":"memory","type":"*memorycache.MemoryCache","entries":1204,"max_entries":65536,"bytes":88211,
+   "max_bytes":16777216,"hits":120,"misses":7,"evictions":0,"expirations":12,"shards":64,"is_sweeping":true}
+  ```
+  With another cache than the memory store: `{"backend":"custom","type":"<Go type>"}`. `entries` is also
+  present when 0. `null` without the cache module.
+- **CA2. `keys`.** `{"op":"keys","cursor":<n>,"limit":<n>,"prefix":<text>}`: `cursor` optional (default:
+  the start), `limit` 1 to 500 (default 200), `prefix` at most 512 bytes. A `custom` cache answers
+  `{"schema":1,"status":"unlisted"}`.
+- **CA3. A page:**
+  ```json
+  {"schema":1,"status":"page",
+   "entries":[{"key":"user:42","size":381,"ttl_ms":41233,"shard":17},
+              {"key":"reset:[MASKED]","size":64,"shard":3,"is_masked":true}],
+   "next":73014444032,"hidden":2}
+  ```
+  `size` is the value's length in bytes; `ttl_ms` is left out without an expiry. `key` is the name of MK6
+  (`is_masked` when a segment was masked), cut to 512 bytes (`is_cut`). A reserved key is not listed;
+  `hidden` counts those passed over. With `prefix`, an entry is listed when its `key` as listed starts with
+  it. `next` is the `cursor` of the next page, left out at the end; a page may be empty and still have
+  `next`. A `cursor` past the end is the end.
+- **CA4.** While the cache changes, a key may be missed or listed twice. Listing and reading never change
+  what the memory store evicts next, nor its `hits` and `misses`.
+- **CA5. `get`.** `{"op":"get","key":<1 to 512 bytes>}` replies `missing`, or:
+  ```json
+  {"schema":1,"status":"found","size":35,"ttl_ms":41233,"kind":"json",
+   "value":"{\"name\":\"[MASKED string 3]\",\"password\":\"[MASKED]\"}","masked":2}
+  ```
+  `kind` and `value` are MK3's; `masked` counts what was masked. `value` is left out when nothing is shown
+  or the text is empty. It is cut to 16,384 bytes, and further until the reply fits V4 (`is_cut`).
+- **CA6. `set`.** `{"op":"set","key":…,"value":<text>,"ttl_ms":<0 to 31,536,000,000>}`: `value` is
+  required, at most 16,384 bytes, not 8 bytes (the size of a counter), without a control character other
+  than tab, LF, CR (422 otherwise); `ttl_ms` 0 or absent is no expiry. It replies
+  `{"schema":1,"status":"stored","size":<n>}`. It never evicts an entry of the app, and is `failed` with
+  nothing changed for these reasons:
+
+  | `reason` | When |
+  |---|---|
+  | `full` | a new key or a larger value, in a part of the cache that would then be more than half full |
+  | `counter` | the key holds a value of 8 bytes |
+  | `custom` | the cache is not the memory store |
+- **CA7. `delete`.** `{"op":"delete","key":…}` replies `deleted`, or `missing` when the key was not there.
+- **CA8.** `get`, `set` and `delete` of a reserved key (MK5) reply `{"schema":1,"status":"reserved"}`,
+  whether it exists or not, and do nothing.
+
+### The configuration keys
+
+- **EN1. The section `env`** (`config` is the framework's own configuration):
+  ```json
+  {"files":["/srv/app/.env"],
+   "keys":[{"key":"DATABASE_URL","source":"file","type":"string",
+            "bound":[{"struct":"main.Settings","field":"DatabaseURL","type":"string"}]},
+           {"key":"JWT_SECRET","source":"process","type":"string","is_secret":true}],
+   "process_other":87}
+  ```
+  `keys` are sorted, at most 2,000 (`keys_cut` counts the rest), each name cut to 256 bytes. `null` without
+  the configuration module.
+- **EN2. Listed keys.** A key is listed when a file or a load function declares it, when the app set it, or
+  when a struct the app reads its configuration into binds it. `process_other` counts the other variables
+  of the process, which no answer names.
+- **EN3. `source`** is where the value comes from: `process`, `file` (with `file`, an index into `files`),
+  `load` (with `load`, the index of the load function) or `set`; an index that is left out is 0. A key that
+  is bound and has no value has no `source`. `type` is `string`, `bool`, `int`, `uint`, `float` or `other`;
+  `is_secret` is MK1 on the key.
+- **EN4. `bound`** lists the struct fields that bind the key, at most 4; `bound_cut` counts the rest.
+- **EN5. A value.** `publish` to `env` with `{"key":<1 to 256 bytes>}`; the first row that applies:
+
+  | The key | Reply |
+  |---|---|
+  | not listed (EN2), or without a value | `{"schema":1,"status":"unknown"}` |
+  | a secret name (MK1) | `{"schema":1,"status":"masked","is_set":true}`, `is_set` left out for an empty value |
+  | not a text, a number or a boolean | `{"schema":1,"status":"unsupported","type":"other"}` |
+  | a plain value (MK2) | `{"schema":1,"status":"value","value":"production"}`, `value` left out when empty |
+  | anything else | `{"schema":1,"status":"masked","length":43}`, the value's bytes |
+- **EN6.** The configuration is never written through the devtools.
+
+### The throttlers
+
+- **TH1. The section `throttler`:**
+  ```json
+  {"items":[{"id":1,"kind":"http","strategy":"fixed-window","limit":100,"window_ms":60000,"key":"client-ip",
+             "backend":"memory","allowed":1204,"refused":3,"keys":12,"max_keys":32768,
+             "bound":["*","API.READ_notes"],"bound_total":2}]}
+  ```
+  One item per throttler bound to a route, a topic or the whole app (`*` in `bound`), at most 64
+  (`items_cut` counts the rest); `bound` holds at most 16 of `bound_total` names. `id` never changes while
+  the app runs. `kind` is `http` or `ws`; `key` is `client-ip` or `custom`; `backend` is `memory` or
+  `custom`, and `keys`, `max_keys` and `evictions` are there only for `memory`. `null` without a throttler.
+- **TH2.** `allowed` and `refused` count since the app's start.
+- **TH3. A client.** `publish` to `throttler` with `{"id":<n>,"key":<1 to 512 bytes>}`. For a `client-ip`
+  throttler `key` is an IP address (an IPv6 address answers for its /64) or `unknown`, else the `status` is
+  `invalid`; for a `custom` one, the text the app's key function returns. No item of that `id`: `unknown`.
+- **TH4. Its state:**
+  ```json
+  {"schema":1,"status":"found","remaining":7,"is_allowed":true,"reset_s":1795940600}
+  ```
+  or `none`, with `remaining` equal to the limit, when nothing is stored. It is what the client's next
+  request would get, without counting one. `failed` with `reason` `timeout`: the throttler's own backend
+  did not answer within 2 s.
+- **TH5.** No action lists a throttler's keys or resets one.
+
+## Startup panics
+
+An app that fails to start serves no devtools: what is wrong is on its terminal. This is the format of
+that text, so that pasted output can be read (`parseStartupPanic` in `@owlkei/sdk/devtools`).
+
+- **PF1. The text.** Every failure the framework or one of its modules raises while an app is
+  configured, built or created (`New`, `Build`, `Register`, `Create`) is a panic whose text is
+  `<category>: <detail>`: `detail` has at least one byte and may hold line feeds.
+- **PF2. `category`** is `dependency injection`, `<word> conflict`, or `invalid <word>` with an optional
+  second word; a word is 1 to 16 of `a-z`. The categories of v1 are the 32 of
+  [`panics/categories.json`](panics/categories.json): `dependency injection`, `route conflict`,
+  `event conflict`, and `invalid` followed by `app`, `module`, `handler`, `route`, `render`, `guard`,
+  `interceptor`, `exception filter`, `middleware`, `schedule`, `auth`, `storage`, `model`, `httpclient`,
+  `config`, `rule`, `retry`, `mcp`, `throttler`, `logger`, `access log`, `cors`, `csrf`, `helmet`,
+  `compress`, `hostcheck`, `httpsredirect`, `loadshed`, `proxy`. A new category has this shape and is
+  added to the list in the change that adds it; a client shows a category it does not know as it is.
+- **PF3. Color.** The text is wrapped in `ESC[31m` and `ESC[0m`. A parser first removes every sequence
+  `ESC [`, digits and `;`, `m`, and every carriage return.
+- **PF4. In Go's output.** The Go runtime prints the failure. The panic block is the first line that
+  starts with `panic: ` and the lines after it, up to the first empty line. The text is read from the
+  last line of the block that starts with `panic: ` or with a tab and `panic: ` (the last panic of a
+  chain): the rest of that line and the block's lines after it, each without one leading tab, joined by
+  line feeds, without a final ` [recovered]` or ` [recovered, repanicked]`.
+- **PF5. A bare line.** When no line starts with `panic: ` (a database command of the app prints the text
+  alone): the first line that starts with a category, `: ` and one more byte. The text is that line and
+  the lines after it that start with a space or a tab.
+- **PF7. Not a startup panic.** A panic of the application's own code that reaches the terminal unwrapped
+  has no category: there is nothing to parse, and a client shows such output as text. A `detail` can
+  hold the application's own text too: a client shows it as text, never as markup.
+
 ## Clients
 
 What every client of this repository does with the rules above:
@@ -647,6 +1149,14 @@ What every client of this repository does with the rules above:
   client reads it from the start.
 - It reads a metrics window by following `more` with `after_s` (Q3), and a route table by
   following `next` (Q6), and joins the pages; after a reconnect it subscribes to `metrics` again.
+- **RD1.** It shows a run as sent inside the app, never as a browser's request: it shows `end` when it is
+  not `complete`, the cut flags, and a 3xx with its `Location` as the answer, and keeps cookies only in a
+  jar of its own that the developer can see and clear.
+- It sends no message over 65,536 bytes to `run-request` or `console`, never sends a run again by
+  itself, and never reads a section between a run and the last chunk of its body (RB1).
+
+- It shows the key names and values of the inspectors as text, never as markup, and offers no action on a
+  key whose name is masked or cut.
 
 ## Test vectors
 
@@ -659,6 +1169,11 @@ offered as `owlkei.bearer.<token>` next to `owlkei.v1`. One addition: in a `send
 session (the `id` of a snapshot text, which a vector can't know in advance). `rules` cite this
 file's rule numbers.
 
+[`panics/`](panics) holds the [startup panics](#startup-panics): one file per case, `{"rules", "output",
+"category", "detail"}`, checked against [`panic.schema.json`](panics/panic.schema.json), and
+`categories.json`, the categories of PF2. A parser given `output` returns `category` and `detail`, or
+nothing when `category` is `null`.
+
 ## Conformance app
 
 The devtools of the Owlkei Go conformance app (`internal/conformance`, the same app as
@@ -667,12 +1182,17 @@ The devtools of the Owlkei Go conformance app (`internal/conformance`, the same 
 | What | Used by |
 |---|---|
 | one job, `tick` (`SCHEDULE_EVERY_1_HOUR_tick`), that returns at once | `run-job` `started`, a `jobs` `run` event, a `snapshot` change of `jobs` |
-| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `contract` entry with a 500 row and the error's type |
-| `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted` |
+| `GET /boom`, a route that returns a plain error (500) | an `errors` `error` event, then its `refusal`; a `logs` event `UnhandledError` with the same `id`; a `contract` entry with a 500 row and the error's type |
+| `GET /conflict`, a route that returns an exception (409) | a `contract` entry with a 409 row marked `is_unpredicted`; a run answered 409 |
+| `GET /large`, a route that answers 40,000 bytes, `0123456789` repeated | a run whose body comes in three chunks |
 | `POST /session/login` | a `requests` event with `route` `/session/login`; a `metrics-routes` row for `/session/login` after the next tick |
 | 200 redirect routes `/chunk/<n>` → `/boom` | a `controller` section of 24,577 to 49,152 bytes of ASCII: two chunks; `contract` entries with `operation` `REDIRECT` |
 | no storage module, no render, no HTTP client | the sections `storage`, `render`, `httpclient` are `null`; the `storage` ring is empty |
-| its WebSocket endpoint `/ws` | `connections` `open` and `close` |
+| its WebSocket endpoint `/ws` | `connections` `open` and `close`; console sessions; a `providers` controller `conformance.topics` whose `topics` hold `echo` |
+| the cache keys `greeting` = `hello`, `mode` = `production` and `profile` = `{"name":"owl","password":"zz-LEAK"}` | the `cache` topic: a page, a text that is not shown, one that is, a masked JSON value |
+| a load function giving `CONFORMANCE_NAME` = `owl`, `CONFORMANCE_MODE` = `production`, `CONFORMANCE_PASSWORD` and `CONFORMANCE_URL` = `postgres://app:zz-LEAK@db.internal:5432/app`, and no file | the `env` section and topic |
+| `GET /limited`, behind a throttler of 2 requests per hour | the only `throttler` item, `id` 1; no vector sends it a request |
+| an async module whose `OnInit` panics, and an async factory that never returns | the `providers` component `conformance.failedStorage`; a `failed` step, and `is_settled` left out, in `bootstrap` |
 
 The suite reads the app's origin from `OWLKEI_CONFORMANCE_DEVTOOLS_URL` (such as
 `http://127.0.0.1:3000`) and the token from `OWLKEI_CONFORMANCE_DEVTOOLS_TOKEN`: the app's `cmd`

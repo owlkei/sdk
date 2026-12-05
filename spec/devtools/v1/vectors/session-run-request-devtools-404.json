@@ -1,0 +1,49 @@
+{
+  "name": "run-request-devtools-404",
+  "kind": "session",
+  "description": "a run can't reach the devtools: a path under /_owlkei/ answers 404 and has no requests event",
+  "rules": [
+    "RX4"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"run-request\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"run-request\",\"data\":{\"method\":\"GET\",\"path\":\"/_owlkei/devtools\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "end": "complete",
+            "code": 404,
+            "headers": "@any",
+            "body": "@any",
+            "body_size": "@any",
+            "duration_us": "@any",
+            "id": "@id",
+            "trace": "@absent"
+          }
+        }
+      }
+    }
+  ]
+}

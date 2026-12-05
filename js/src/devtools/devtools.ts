@@ -6,14 +6,27 @@ import {
   type WebSocketLike,
 } from "../ws/client.js";
 import { OwlkeiError, errorBody } from "../ws/errors.js";
+import { consoleSocketOf, type ConsoleOptions } from "./console.js";
+import {
+  inspect,
+  type CacheKeys,
+  type CacheResult,
+  type CacheSection,
+  type CacheValue,
+  type EnvSection,
+  type EnvValue,
+  type ThrottlerKey,
+  type ThrottlerSection,
+} from "./inspectors.js";
 import { DEFAULT_APP, appOrigin, checkedToken } from "./pairing.js";
+import { RUN_TOPIC, publishRun, runMessage, type RunRequest, type RunResult } from "./run.js";
+import { ignore, isRecord, utf8 } from "./values.js";
 
 const PATH = "/_owlkei/devtools";
 const PAIRING_PROTOCOL = "owlkei.bearer.";
 const GONE = 409;
 const RING_LIMIT = 100;
-
-const utf8 = new TextEncoder();
+const REQUEST_TIMEOUT_MS = 35_000;
 
 /** A section of the app's snapshot (spec S1). */
 export type SectionName =
@@ -28,10 +41,15 @@ export type SectionName =
   | "jobs"
   | "httpclient"
   | "contract"
-  | "config";
+  | "config"
+  | "providers"
+  | "bootstrap"
+  | "cache"
+  | "env"
+  | "throttler";
 
-/** A live stream of the app (spec L1-L5). */
-export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections";
+/** A live stream of the app (spec L1-L5, L7). */
+export type StreamName = "requests" | "errors" | "jobs" | "storage" | "connections" | "logs";
 
 /** The app's answer to `GET /_owlkei/devtools` (spec V5). */
 export interface Hello {
@@ -54,13 +72,33 @@ export interface StreamEvent {
   readonly [member: string]: unknown;
 }
 
+/** The level of a log record (spec L7). */
+export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
+
+/**
+ * A record the app's logger wrote (spec L7). `name` and `fields` hold the application's own text:
+ * show them as text, never as markup.
+ */
+export interface LogEvent extends StreamEvent {
+  readonly level: LogLevel;
+  readonly name?: string;
+  readonly id?: string;
+  readonly trace_id?: string;
+  readonly route?: string;
+  readonly handler?: string;
+  readonly fields?: Readonly<Record<string, unknown>>;
+  readonly fields_dropped?: number;
+}
+
 /** A read of a stream's ring (spec V7): `first > after + 1` means events were lost. */
-export interface Recent {
+export interface Recent<Event extends StreamEvent = StreamEvent> {
   readonly schema: number;
   readonly first: number;
   readonly last: number;
-  readonly events: readonly StreamEvent[];
+  readonly events: readonly Event[];
   readonly more: boolean;
+  /** `logs` only: the lowest level the app's logger writes, `none` when it can't be followed. */
+  readonly logger_level?: LogLevel | "none";
 }
 
 /** The answer to `runJob` (spec S8); `run_id` is present only with `started`. */
@@ -273,10 +311,84 @@ export interface Config {
   readonly security_check: SecurityCheck;
 }
 
+/** A module of the provider graph (spec PV4); `imports` are indexes into `modules`. */
+export interface ProviderModule {
+  readonly name?: string;
+  /** `pending` or `failed`; left out when the module is ready. */
+  readonly state?: string;
+  readonly is_global?: boolean;
+  readonly is_root?: boolean;
+  readonly imports?: readonly number[];
+  readonly is_cut?: boolean;
+}
+
+/** What a field was injected with (spec PV6); `to` is an index into `components`. */
+export interface ProviderField {
+  readonly name: string;
+  /** The interface, for a field of an interface type. */
+  readonly port?: string;
+  readonly to?: number;
+  /** `own`, `import` or `global`. */
+  readonly scope?: string;
+  /** `logger` or `publisher`. */
+  readonly builtin?: string;
+}
+
+/** A provider or a controller (spec PV5, PV7); `module` is an index into `modules`. */
+export interface ProviderComponent {
+  /** `provider` or `controller`. */
+  readonly kind: string;
+  readonly type: string;
+  readonly package?: string;
+  readonly module?: number;
+  readonly is_global?: boolean;
+  readonly fields?: readonly ProviderField[];
+  readonly routes?: readonly string[];
+  readonly topics?: readonly string[];
+  readonly jobs?: readonly string[];
+  readonly is_cut?: boolean;
+}
+
+/** The `providers` section: the app's dependency graph (spec PV3). */
+export interface Providers {
+  readonly modules: readonly ProviderModule[];
+  readonly components: readonly ProviderComponent[];
+  readonly modules_cut?: number;
+  readonly components_cut?: number;
+}
+
+/** A step of the app's start (spec BT2); `module` is an index into the `modules` of `Providers`. */
+export interface BootstrapStep {
+  /** `factory`, `init`, `on_ready`, `ready` or `failed`; skip a kind you do not know. */
+  readonly kind: string;
+  readonly name?: string;
+  readonly module?: number;
+  readonly at_us: number;
+  readonly duration_us?: number;
+  readonly is_async?: boolean;
+  readonly attempts?: number;
+  /** `error` or `panic`; left out when the step succeeded. */
+  readonly result?: string;
+}
+
+/** The `bootstrap` section: the app's start, step by step (spec BT1). */
+export interface Bootstrap {
+  readonly started_at: string;
+  readonly create_us?: number;
+  readonly is_settled?: boolean;
+  readonly steps: readonly BootstrapStep[];
+  readonly steps_cut?: number;
+}
+
 /** Opens the devtools WebSocket with a list of subprotocols; the platform's `WebSocket` does. */
 export type DevtoolsWebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
 export interface DevtoolsOptions extends Omit<ClientOptions, "WebSocket"> {
+  /**
+   * Time a request waits for its answer. Default: 35,000 ms, since a run of up to 30 s holds back
+   * the other answers of its connection.
+   */
+  readonly requestTimeoutMs?: number;
   /** The app's origin, on a loopback host. Default: `http://localhost:3000`. */
   readonly app?: string;
   /** The pairing token, `okd1_` and 43 base64url characters. */
@@ -294,6 +406,11 @@ export interface Devtools {
   /** Reads a section, joining its chunks; `null` for a section the app does not have. */
   section(name: "contract"): Promise<Contract | null>;
   section(name: "config"): Promise<Config | null>;
+  section(name: "providers"): Promise<Providers>;
+  section(name: "bootstrap"): Promise<Bootstrap>;
+  section(name: "cache"): Promise<CacheSection | null>;
+  section(name: "env"): Promise<EnvSection | null>;
+  section(name: "throttler"): Promise<ThrottlerSection | null>;
   section(name: SectionName): Promise<unknown>;
   /** Calls `handler` with each section's new value (`undefined` when too large to carry). */
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription>;
@@ -303,11 +420,20 @@ export interface Devtools {
    * last `seq` received, so nothing the ring still holds is missed.
    */
   stream(
+    name: "logs",
+    handler: (event: LogEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  stream(
     name: StreamName,
     handler: (event: StreamEvent) => void,
     options?: { readonly recent?: number },
   ): Promise<Subscription>;
   /** Reads a stream's ring: the events after `after` (default 0), at most `limit` (1 to 100). */
+  recent(
+    name: "logs",
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent<LogEvent>>;
   recent(
     name: StreamName,
     options?: { readonly after?: number; readonly limit?: number },
@@ -323,6 +449,45 @@ export interface Devtools {
   routeMetrics(window: MetricsWindow): Promise<RouteMetrics>;
   /** Calls `handler` with each tick's point (spec Q4); subscribes again after a reconnect. */
   onMetrics(handler: (point: MetricsPoint) => void): Promise<Subscription>;
+  /**
+   * Sends a request to a route of the app, in-process, and reads the whole answer (spec RH, RB). It
+   * carries no cookie and follows no redirect. The runs of one connection go one at a time. An
+   * `OwlkeiError` 422, 429 or 503 means nothing was sent to the app; a 409 that the request was
+   * answered but its body is gone.
+   */
+  run(request: RunRequest): Promise<RunResult>;
+  /**
+   * A `WebSocket` implementation whose connections are console sessions on the app's `WS.Path`
+   * (spec RC), for `new Client(url, { WebSocket: devtools.consoleSocket() })`; the URL is not used.
+   * `onerror` receives the app's reply when it refuses the session, and the event of a frame over
+   * 16,384 bytes, which is not delivered.
+   */
+  consoleSocket(options?: ConsoleOptions): WebSocketConstructor;
+  /**
+   * Reads one page of the cache's keys (spec CA2, CA3): `limit` 1 to 500, default 200. Ask again
+   * with `cursor` set to the page's `next` until it has none.
+   */
+  cacheKeys(options?: {
+    readonly cursor?: number;
+    readonly limit?: number;
+    readonly prefix?: string;
+  }): Promise<CacheKeys>;
+  /** Reads one cache value, masked (spec CA5). An app without a cache rejects with a 404. */
+  cacheGet(key: string): Promise<CacheValue>;
+  /**
+   * Writes a text to the app's cache (spec CA6), without an expiry by default. It never evicts: a
+   * write without room is `failed`, `reason` `full`.
+   */
+  cacheSet(key: string, value: string, options?: { readonly ttlMs?: number }): Promise<CacheResult>;
+  /** Deletes a key of the app's cache (spec CA7). */
+  cacheDelete(key: string): Promise<CacheResult>;
+  /** Reads one configuration value, masked unless it is a harmless form (spec EN5). */
+  envValue(key: string): Promise<EnvValue>;
+  /**
+   * Reads what the throttler `id` would answer a client now, without counting a request (spec TH3,
+   * TH4). `key` is the client's IP address, or the key of a throttler with a custom one.
+   */
+  throttlerKey(id: number, key: string): Promise<ThrottlerKey>;
   /** Closes the connection for good. */
   close(): void;
 }
@@ -335,8 +500,6 @@ interface Stream {
   buffer: StreamEvent[] | undefined;
   isStarted: boolean;
 }
-
-const ignore = (): void => undefined;
 
 /**
  * Pairs with an app's devtools: the WebSocket offers `owlkei.v1` and `owlkei.bearer.<token>`, the
@@ -352,6 +515,7 @@ class DevtoolsClient implements Devtools {
   readonly #app: string;
   readonly #token: string;
   readonly #streams = new Set<Stream>();
+  #turn: Promise<unknown> = Promise.resolve();
   #isOpened = false;
 
   constructor(options: DevtoolsOptions) {
@@ -368,6 +532,7 @@ class DevtoolsClient implements Devtools {
       return new ctor(url, [protocol, bearer]);
     } as unknown as WebSocketConstructor;
     this.client = new Client(this.#app.replace(/^http/, "ws") + PATH, {
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
       ...rest,
       WebSocket: withToken,
     });
@@ -399,15 +564,22 @@ class DevtoolsClient implements Devtools {
 
   section(name: "contract"): Promise<Contract | null>;
   section(name: "config"): Promise<Config | null>;
+  section(name: "providers"): Promise<Providers>;
+  section(name: "bootstrap"): Promise<Bootstrap>;
+  section(name: "cache"): Promise<CacheSection | null>;
+  section(name: "env"): Promise<EnvSection | null>;
+  section(name: "throttler"): Promise<ThrottlerSection | null>;
   section(name: SectionName): Promise<unknown>;
   async section(name: SectionName): Promise<unknown> {
     await this.#ensure("snapshot");
-    try {
-      return await this.#readSection(name);
-    } catch (err) {
-      if (!(err instanceof OwlkeiError) || err.code !== GONE) throw err;
-      return this.#readSection(name);
-    }
+    return this.#inTurn(async () => {
+      try {
+        return await this.#readSection(name);
+      } catch (err) {
+        if (!(err instanceof OwlkeiError) || err.code !== GONE) throw err;
+        return this.#readSection(name);
+      }
+    });
   }
 
   onChange(handler: (section: SectionName, value: unknown) => void): Promise<Subscription> {
@@ -418,15 +590,25 @@ class DevtoolsClient implements Devtools {
     });
   }
 
-  async stream(
+  stream(
+    name: "logs",
+    handler: (event: LogEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  stream(
     name: StreamName,
     handler: (event: StreamEvent) => void,
+    options?: { readonly recent?: number },
+  ): Promise<Subscription>;
+  async stream(
+    name: StreamName,
+    handler: (event: LogEvent) => void,
     options: { readonly recent?: number } = {},
   ): Promise<Subscription> {
     const recent = options.recent ?? 0;
     const s: Stream = {
       name,
-      handler,
+      handler: handler as (event: StreamEvent) => void,
       onEvent: (data) => {
         const event = asEvent(data);
         if (event === undefined) return;
@@ -461,6 +643,14 @@ class DevtoolsClient implements Devtools {
     };
   }
 
+  recent(
+    name: "logs",
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent<LogEvent>>;
+  recent(
+    name: StreamName,
+    options?: { readonly after?: number; readonly limit?: number },
+  ): Promise<Recent>;
   async recent(
     name: StreamName,
     options: { readonly after?: number; readonly limit?: number } = {},
@@ -530,9 +720,57 @@ class DevtoolsClient implements Devtools {
     });
   }
 
+  async run(request: RunRequest): Promise<RunResult> {
+    const message = runMessage(request);
+    await this.#ensure(RUN_TOPIC);
+    return this.#inTurn(() => publishRun(this.client, message));
+  }
+
+  consoleSocket(options: ConsoleOptions = {}): WebSocketConstructor {
+    return consoleSocketOf(this.client, options);
+  }
+
+  async cacheKeys(
+    options: { readonly cursor?: number; readonly limit?: number; readonly prefix?: string } = {},
+  ): Promise<CacheKeys> {
+    return (await inspect(this.client, "cache", { ...options, op: "keys" })) as CacheKeys;
+  }
+
+  async cacheGet(key: string): Promise<CacheValue> {
+    return (await inspect(this.client, "cache", { op: "get", key })) as CacheValue;
+  }
+
+  async cacheSet(
+    key: string,
+    value: string,
+    options: { readonly ttlMs?: number } = {},
+  ): Promise<CacheResult> {
+    const data = { op: "set", key, value, ttl_ms: options.ttlMs };
+    return (await inspect(this.client, "cache", data)) as CacheResult;
+  }
+
+  async cacheDelete(key: string): Promise<CacheResult> {
+    return (await inspect(this.client, "cache", { op: "delete", key })) as CacheResult;
+  }
+
+  async envValue(key: string): Promise<EnvValue> {
+    return (await inspect(this.client, "env", { key })) as EnvValue;
+  }
+
+  async throttlerKey(id: number, key: string): Promise<ThrottlerKey> {
+    return (await inspect(this.client, "throttler", { id, key })) as ThrottlerKey;
+  }
+
   close(): void {
     this.#streams.clear();
     this.client.close();
+  }
+
+  // The app keeps one text per connection, a section's or an answer's body (spec S4, RB1).
+  #inTurn<T>(read: () => Promise<T>): Promise<T> {
+    const turn = this.#turn.then(read);
+    this.#turn = turn.catch(ignore);
+    return turn;
   }
 
   async #ensure(topic: string): Promise<void> {
@@ -664,8 +902,4 @@ function asEvent(data: unknown): StreamEvent | undefined {
   return isRecord(data) && typeof data["seq"] === "number"
     ? (data as unknown as StreamEvent)
     : undefined;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

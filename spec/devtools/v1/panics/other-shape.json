@@ -1,0 +1,9 @@
+{
+  "rules": [
+    "PF2",
+    "PF7"
+  ],
+  "output": "panic: Invalid setup: SMTP_HOST is missing\n\ngoroutine 1 [running]:\nmain.main()\n\texample.com/app/main.go:71 +0x9ea\n",
+  "category": null,
+  "detail": ""
+}

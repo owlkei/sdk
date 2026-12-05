@@ -1,0 +1,44 @@
+{
+  "name": "run-request-body-gone-409",
+  "kind": "session",
+  "description": "a body_id the app does not keep answers 409",
+  "rules": [
+    "RB2"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"run-request\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"run-request\",\"data\":{\"body_id\":999999,\"offset\":18432}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 409,
+            "error": "Conflict",
+            "message": "Response body is gone",
+            "requestId": "@id"
+          }
+        }
+      }
+    }
+  ]
+}

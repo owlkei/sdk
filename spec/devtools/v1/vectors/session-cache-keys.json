@@ -1,0 +1,64 @@
+{
+  "name": "cache-keys",
+  "kind": "session",
+  "description": "a page of keys; a prefix no listed key starts with gives an empty page, the last one",
+  "rules": [
+    "AC2",
+    "CA2",
+    "CA3"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"cache\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"cache\",\"data\":{\"op\":\"keys\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "page",
+            "entries": "@any"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"cache\",\"data\":{\"op\":\"keys\",\"prefix\":\"zz-none\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "page",
+            "entries": []
+          }
+        }
+      }
+    }
+  ]
+}

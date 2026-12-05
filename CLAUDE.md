@@ -8,7 +8,7 @@ The client SDK for Owlkei Go apps: one repository for every language and every p
 
 | Path | Holds |
 |---|---|
-| `spec/<protocol>/v<N>/` | the wire contract between an Owlkei Go server and every client: the spec (`README.md`) and its test vectors (`vectors/*.json`) |
+| `spec/<protocol>/v<N>/` | the wire contract between an Owlkei Go server and every client: the spec (`README.md`) and its test vectors (`vectors/*.json`; for the devtools also `panics/*.json`, what a failed start prints) |
 | `js/` | the npm package `@owlkei/sdk` in TypeScript; one subpath entry per protocol (`@owlkei/sdk/ws`, `@owlkei/sdk/devtools`), plus a `<script>` bundle per entry (`window.Owlkei`) |
 | `go/` | the Go module `go.owlkei.com/sdk`; one package per protocol (`go.owlkei.com/sdk/ws`) |
 | `scripts/` | repository tooling (`check-spec.mjs`) |

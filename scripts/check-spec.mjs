@@ -77,7 +77,34 @@ function passes(schema, value) {
 
 const failures = [];
 let checked = 0;
+
+function checkPanic(path) {
+  const name = relative(root, path);
+  const schema = JSON.parse(readFileSync(join(dirname(path), "panic.schema.json"), "utf8"));
+  const errors = [];
+  let value;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    failures.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  if (basename(path) === "categories.json") {
+    const category = schema.anyOf[1].properties.category;
+    validate({ type: "array", minItems: 1, items: category }, value, "$", errors);
+    if (Array.isArray(value) && new Set(value).size !== value.length) errors.push("$: a category is listed twice");
+  } else {
+    validate(schema, value, "$", errors);
+  }
+  for (const err of errors) failures.push(`${name}: ${err}`);
+}
+
 for (const path of files(root)) {
+  if (path.endsWith(".json") && basename(dirname(path)) === "panics" && basename(path) !== "panic.schema.json") {
+    checked++;
+    checkPanic(path);
+    continue;
+  }
   if (!path.endsWith(".json") || basename(dirname(path)) !== "vectors") continue;
   checked++;
   const name = relative(root, path);

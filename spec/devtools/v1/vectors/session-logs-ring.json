@@ -1,0 +1,47 @@
+{
+  "name": "logs-ring",
+  "kind": "session",
+  "description": "reading the ring of the logs stream also gives the lowest level the app's logger writes",
+  "rules": [
+    "V7",
+    "L7"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"logs\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"logs\",\"data\":{\"limit\":1}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": "@any",
+            "first": "@any",
+            "last": "@any",
+            "events": "@any",
+            "more": "@any",
+            "logger_level": "info"
+          }
+        }
+      }
+    }
+  ]
+}

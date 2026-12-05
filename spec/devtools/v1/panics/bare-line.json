@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF5"
+  ],
+  "output": "invalid storage: the app does not import storage.Register, so it has no database commands\n",
+  "category": "invalid storage",
+  "detail": "the app does not import storage.Register, so it has no database commands"
+}

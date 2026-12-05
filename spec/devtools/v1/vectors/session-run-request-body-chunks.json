@@ -1,0 +1,113 @@
+{
+  "name": "run-request-body-chunks",
+  "kind": "session",
+  "description": "a body of 40,000 bytes comes in three chunks; the last one releases it",
+  "rules": [
+    "RB1",
+    "RB2"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"run-request\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"run-request\",\"data\":{\"method\":\"GET\",\"path\":\"/large\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "end": "complete",
+            "code": 200,
+            "headers": "@any",
+            "body": "@any",
+            "body_size": 40000,
+            "duration_us": "@any",
+            "id": "@id",
+            "body_id": "@same:body",
+            "trace": "@any"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"run-request\",\"data\":{\"body_id\":{{body}},\"offset\":18432}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "body_id": "@same:body",
+            "body_size": 40000,
+            "offset": 18432,
+            "body": "@any"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"run-request\",\"data\":{\"body_id\":{{body}},\"offset\":36864}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "body_id": "@same:body",
+            "body_size": 40000,
+            "offset": 36864,
+            "body": "@any"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"5\",\"topic\":\"run-request\",\"data\":{\"body_id\":{{body}},\"offset\":36864}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "5",
+          "requestId": "@id",
+          "error": {
+            "code": 409,
+            "error": "Conflict",
+            "message": "Response body is gone",
+            "requestId": "@id"
+          }
+        }
+      }
+    }
+  ]
+}

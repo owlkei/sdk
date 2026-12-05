@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF5"
+  ],
+  "output": "invalid module: module factory 'main.settings' failed: 2 settings are missing:\n  SMTP_HOST\n  SMTP_PORT\n",
+  "category": "invalid module",
+  "detail": "module factory 'main.settings' failed: 2 settings are missing:\n  SMTP_HOST\n  SMTP_PORT"
+}

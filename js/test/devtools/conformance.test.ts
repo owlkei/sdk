@@ -3,8 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   OwlkeiError,
   connect,
+  type CacheKeys,
   type ContractRoute,
   type Devtools,
+  type LogEvent,
   type MetricsPoint,
   type SectionName,
   type StreamEvent,
@@ -30,6 +32,11 @@ const SECTIONS: readonly SectionName[] = [
   "httpclient",
   "contract",
   "config",
+  "providers",
+  "bootstrap",
+  "cache",
+  "env",
+  "throttler",
 ];
 
 function inbox<T>(fits: (value: T) => boolean): {
@@ -90,7 +97,7 @@ describe.skipIf(app === undefined)(
     });
 
     it("has every session vector", () => {
-      expect(vectors.length).toBeGreaterThanOrEqual(15);
+      expect(vectors.length).toBeGreaterThanOrEqual(38);
     });
 
     it.each(vectors.map((v) => [v.name, v] as const))(
@@ -104,19 +111,33 @@ describe.skipIf(app === undefined)(
     it("reads the hello with the token", async () => {
       const hello = await dt.hello();
       expect(hello.protocol).toBe(1);
-      expect(hello.topics).toEqual([
-        "snapshot",
-        "requests",
+      expect([...hello.topics].sort()).toEqual([
+        "cache",
+        "connections",
+        "console",
+        "env",
         "errors",
         "jobs",
-        "storage",
-        "connections",
-        "run-job",
+        "logs",
         "metrics",
         "metrics-routes",
+        "requests",
+        "run-job",
+        "run-request",
+        "snapshot",
+        "storage",
+        "throttler",
       ]);
       expect(hello.sections).toContain("jobs");
-      expect(hello.sections.slice(-2)).toEqual(["contract", "config"]);
+      expect(hello.sections.slice(-7)).toEqual([
+        "contract",
+        "config",
+        "providers",
+        "bootstrap",
+        "cache",
+        "env",
+        "throttler",
+      ]);
     });
 
     it("refuses the hello with a wrong token: 401", async () => {
@@ -178,6 +199,92 @@ describe.skipIf(app === undefined)(
       expect(contract?.app.answers).toContainEqual({ status: 404, from: "no-route" });
     });
 
+    it("reads the provider graph (PV5, PV6, PV7)", async () => {
+      const { modules, components } = await dt.section("providers");
+      const topics = components.find((c) => c.type === "conformance.topics");
+      expect(topics).toMatchObject({ kind: "controller" });
+      expect(topics?.topics).toContain("echo");
+      expect(modules[topics?.module ?? -1]?.is_root).toBe(true);
+      const storage = components.findIndex((c) => c.type === "conformance.failedStorage");
+      expect(components[storage]?.kind).toBe("provider");
+      const failed = components.find((c) => c.type === "conformance.failedTopic");
+      expect(failed?.fields).toEqual([{ name: "Storage", to: storage, scope: "import" }]);
+    });
+
+    it("reads the bootstrap timeline, unsettled, with its failed step (BT1, BT6, BT8)", async () => {
+      const changes = inbox<SectionName>((section) => section === "bootstrap");
+      const sub = await dt.onChange(changes.handler);
+      try {
+        let bootstrap = await dt.section("bootstrap");
+        while (!bootstrap.steps.some((s) => s.kind === "failed")) {
+          await changes.next("bootstrap change");
+          bootstrap = await dt.section("bootstrap");
+        }
+        expect(bootstrap.create_us).toBeGreaterThan(0);
+        expect(bootstrap.is_settled ?? false).toBe(false);
+      } finally {
+        await sub.unsubscribe();
+      }
+    });
+
+    it("pages the cache's keys, each listed once, and holds no value in its section (CA1, CA3)", async () => {
+      const keys: string[] = [];
+      let cursor: number | undefined = 0;
+      while (cursor !== undefined) {
+        const page: CacheKeys = await dt.cacheKeys({ cursor, limit: 1 });
+        keys.push(...(page.entries ?? []).map((e) => e.key));
+        cursor = page.next;
+      }
+      expect(keys.sort()).toEqual(["greeting", "mode", "profile"]);
+      const cache = await dt.section("cache");
+      expect(cache).toMatchObject({ backend: "memory", entries: 3 });
+      expect(JSON.stringify(cache)).not.toContain("greeting");
+    });
+
+    it("writes a cache key, and refuses a value of 8 bytes (CA6)", async () => {
+      const result = await dt.cacheSet("zz-client", "info", { ttlMs: 60_000 });
+      expect(result).toMatchObject({ status: "stored", size: 4 });
+      const read = await dt.cacheGet("zz-client");
+      expect(read).toMatchObject({ status: "found", kind: "text", value: "info" });
+      expect(read.ttl_ms).toBeGreaterThan(0);
+      expect((await dt.cacheDelete("zz-client")).status).toBe("deleted");
+      const err = await dt.cacheSet("zz-client", "12345678").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OwlkeiError);
+      expect((err as OwlkeiError).fields).toHaveProperty("value");
+    });
+
+    it("lists the declared configuration keys, and shows only a harmless value (EN1, EN5)", async () => {
+      const env = await dt.section("env");
+      expect(env?.keys.map((k) => [k.key, k.source, k.is_secret])).toEqual([
+        ["CONFORMANCE_MODE", "load", undefined],
+        ["CONFORMANCE_NAME", "load", undefined],
+        ["CONFORMANCE_PASSWORD", "load", true],
+        ["CONFORMANCE_URL", "load", undefined],
+      ]);
+      expect(await dt.envValue("CONFORMANCE_MODE")).toMatchObject({ value: "production" });
+      expect(await dt.envValue("CONFORMANCE_NAME")).toEqual({
+        schema: 1,
+        status: "masked",
+        length: 3,
+      });
+    });
+
+    it("reads a throttler and the state of a client it counted (TH1, TH4)", async () => {
+      await fetch(`${origin}/limited`);
+      const throttler = await dt.section("throttler");
+      const [item] = throttler?.items ?? [];
+      expect(item).toMatchObject({
+        kind: "http",
+        limit: 2,
+        window_ms: 3_600_000,
+        backend: "memory",
+      });
+      expect(item?.bound).toEqual(["limitedRoutes.READ_limited"]);
+      const state = await dt.throttlerKey(item?.id ?? 0, "127.0.0.1");
+      expect(state.status).toBe("found");
+      expect(state.remaining).toBeLessThan(2);
+    });
+
     it("streams a request with its route pattern", async () => {
       const requests = await watch(dt, "requests", (e) => e["route"] === "/session/login");
       try {
@@ -214,6 +321,32 @@ describe.skipIf(app === undefined)(
       }
     });
 
+    it("streams the record of GET /boom on logs, with the id of its errors event (L7)", async () => {
+      const errors = await watch(dt, "errors", (e) => e["kind"] === "error");
+      const logs = inbox<LogEvent>((e) => e.name === "UnhandledError");
+      const sub = await dt.stream("logs", logs.handler);
+      try {
+        expect((await fetch(`${origin}/boom`)).status).toBe(500);
+        const failure = await errors.next("errors: error");
+        const record = await logs.next("logs: UnhandledError");
+        expect(record).toMatchObject({
+          schema: 1,
+          level: "error",
+          route: "/boom",
+          handler: failure["handler"],
+          id: failure["id"],
+          trace_id: failure["trace_id"],
+          fields: { error: "conformance: GET /boom fails on purpose" },
+        });
+        const ring = await dt.recent("logs", { after: record.seq - 1, limit: 1 });
+        expect(ring.events).toEqual([record]);
+        expect(ring.logger_level).toBe("info");
+      } finally {
+        await sub.unsubscribe();
+        await errors.stop();
+      }
+    });
+
     it("runs the job tick: a jobs run event and a snapshot change", async () => {
       const jobs = await watch(dt, "jobs", (e) => e["kind"] === "run" && e["name"] === "tick");
       const changes = inbox<[SectionName, unknown]>(([section]) => section === "jobs");
@@ -231,6 +364,66 @@ describe.skipIf(app === undefined)(
         await sub.unsubscribe();
         await jobs.stop();
       }
+    });
+
+    it("runs GET /conflict: the answer, and its requests event (RH6, RH7)", async () => {
+      const result = await dt.run({ method: "GET", path: "/conflict" });
+      expect(result).toMatchObject({ end: "complete", code: 409 });
+      expect(result.headers).toContain(`X-Request-Id: ${result.id ?? ""}`);
+      const body: unknown = JSON.parse(new TextDecoder().decode(result.body));
+      expect(body).toMatchObject({ code: 409, message: "Conflict" });
+      expect(result.trace).toMatchObject({ id: result.id, route: "/conflict", code: 409 });
+    });
+
+    it("runs GET /large: the chunks of its body joined (RB2)", async () => {
+      const result = await dt.run({ method: "GET", path: "/large" });
+      expect(result).toMatchObject({ end: "complete", code: 200, body_size: 40_000 });
+      expect(new TextDecoder().decode(result.body)).toBe("0123456789".repeat(4000));
+    });
+
+    it("runs POST /session/login with a body, and answers a run the app refuses (RH2)", async () => {
+      const result = await dt.run({ method: "POST", path: "/session/login", body: "" });
+      expect(result.code).toBe(200);
+      const err = await dt
+        .run({ method: "GET", path: "/", headers: ["Host: zz"] })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OwlkeiError);
+      expect((err as OwlkeiError).fields).toMatchObject({ headers: { rule: "reserved" } });
+    });
+
+    it("echoes through a Client on a console session, which ends with it (RC)", async () => {
+      const connections = await watch(dt, "connections", () => true);
+      const client = new Client("ws://console", {
+        WebSocket: dt.consoleSocket(),
+        heartbeatMs: false,
+      });
+      try {
+        await client.subscribe("echo", () => undefined);
+        await expect(client.publish("echo", { text: "é" })).resolves.toEqual({ text: "é" });
+        await client.subscribe("binary", () => undefined);
+        const reply = await client.publish("binary", new Uint8Array([0, 255]));
+        expect([...new Uint8Array(reply as ArrayBuffer)]).toEqual([0, 255]);
+        const opened = await connections.next("connections: open");
+        client.close();
+        const closed = await connections.next("connections: close");
+        expect(closed).toMatchObject({
+          kind: "close",
+          connection: opened["connection"],
+          code: 1000,
+        });
+      } finally {
+        client.close();
+        await connections.stop();
+      }
+    });
+
+    it("refuses a console session from an Origin the app does not allow (RC2)", async () => {
+      const ConsoleSocket = dt.consoleSocket({ headers: ["Origin: https://zz.example"] });
+      const socket = new ConsoleSocket("ws://console", "owlkei.v1");
+      const reason = await new Promise((resolve) => {
+        socket.onerror = resolve;
+      });
+      expect(reason).toMatchObject({ status: "refused", code: 403 });
     });
 
     it("streams a connection to /ws as open, then close", async () => {

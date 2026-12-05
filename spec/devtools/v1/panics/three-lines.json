@@ -1,0 +1,9 @@
+{
+  "rules": [
+    "PF1",
+    "PF4"
+  ],
+  "output": "panic: \u001b[31minvalid module: can't import 'int' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)\n\t       can't import 'string' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)\n\t       can't import '<nil>' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)\u001b[0m\n\ngoroutine 1 [running]:\ngo.owlkei.com/owlkei/internal/core.(*ModuleBuilder).checkImports(0x17d45fd05c98)\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/module_builder.go:73 +0x1e7\ngo.owlkei.com/owlkei/internal/core.(*ModuleBuilder).getModuleType(0x17d45fd05c98)\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/module_builder.go:53 +0x27\n",
+  "category": "invalid module",
+  "detail": "can't import 'int' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)\n       can't import 'string' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)\n       can't import '<nil>' with Imports: an import is a owlkei.Module or a module factory: func(deps...) owlkei.Module, func(deps...) (owlkei.Module, error) or func(ctx context.Context, deps...) (owlkei.Module, error)"
+}

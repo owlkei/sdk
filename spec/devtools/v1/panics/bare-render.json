@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF5"
+  ],
+  "output": "invalid render: a.html has no RENDER_ or SUBMIT_ route: add one, move it to partials/, or delete it\ninvalid render: b.html has no RENDER_ or SUBMIT_ route: add one, move it to partials/, or delete it\n",
+  "category": "invalid render",
+  "detail": "a.html has no RENDER_ or SUBMIT_ route: add one, move it to partials/, or delete it"
+}

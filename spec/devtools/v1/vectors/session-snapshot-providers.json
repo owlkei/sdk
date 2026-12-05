@@ -1,0 +1,49 @@
+{
+  "name": "snapshot-providers",
+  "kind": "session",
+  "description": "the first chunk of the provider graph",
+  "rules": [
+    "S1",
+    "S2",
+    "PV2",
+    "PV3"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"snapshot\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"snapshot\",\"data\":{\"section\":\"providers\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "section": "providers",
+            "id": "@any",
+            "size": "@any",
+            "offset": 0,
+            "text": "@any"
+          }
+        }
+      }
+    }
+  ]
+}

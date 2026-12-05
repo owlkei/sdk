@@ -26,7 +26,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^([GHKLNQSTVW]|AN|CF|CK|CT|SN)[0-9]+$"
+        "pattern": "^([GHKLNQSTVW]|AC|AN|BT|CA|CF|CK|CT|EN|MK|PV|RB|RC|RD|RH|RL|RX|SN|TH)[0-9]+$"
       }
     },
     "steps": {

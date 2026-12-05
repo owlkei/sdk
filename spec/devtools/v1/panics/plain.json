@@ -1,0 +1,9 @@
+{
+  "rules": [
+    "PF1",
+    "PF4"
+  ],
+  "output": "panic: invalid module: PathStyle needs owlkei.PathStyleKebab or owlkei.PathStyleAsWritten\n\ngoroutine 1 [running]:\nmain.main()\n\texample.com/app/main.go:41 +0x9fd\n",
+  "category": "invalid module",
+  "detail": "PathStyle needs owlkei.PathStyleKebab or owlkei.PathStyleAsWritten"
+}

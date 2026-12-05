@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF7"
+  ],
+  "output": "panic: the mailer needs SMTP_HOST [recovered, repanicked]\n\ngoroutine 1 [running]:\ngo.owlkei.com/owlkei/internal/core.(*container).closeStorageOnPanic(0x10e591e28008)\n\tgo.owlkei.com/owlkei@v0.0.0/internal/core/storage_source.go:143 +0x46\npanic({0x141f170?, 0xcc2710?})\n\truntime/panic.go:859 +0x125\n",
+  "category": null,
+  "detail": ""
+}

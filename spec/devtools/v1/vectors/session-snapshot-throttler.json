@@ -1,0 +1,48 @@
+{
+  "name": "snapshot-throttler",
+  "kind": "session",
+  "description": "publish to snapshot reads the throttlers",
+  "rules": [
+    "S1",
+    "S2",
+    "TH1"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"snapshot\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"snapshot\",\"data\":{\"section\":\"throttler\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "section": "throttler",
+            "id": "@any",
+            "size": "@any",
+            "offset": 0,
+            "text": "@any"
+          }
+        }
+      }
+    }
+  ]
+}

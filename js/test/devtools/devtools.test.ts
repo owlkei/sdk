@@ -4,11 +4,15 @@ import {
   OwlkeiError,
   connect,
   parsePairing,
+  type Bootstrap,
   type Config,
   type Contract,
   type Devtools,
   type DevtoolsOptions,
+  type LogEvent,
+  type LogLevel,
   type MetricsPoint,
+  type Providers,
   type StreamEvent,
 } from "../../src/devtools/index.js";
 import { FakeSocket, settle } from "../ws/fake.js";
@@ -262,7 +266,54 @@ describe("section", () => {
       { section: "contract", id: 3, offset: 90 },
     ]);
   });
+
+  it("joins providers from three chunks, typed (PV3)", async () => {
+    const text = JSON.stringify({
+      modules: [{ name: "tasks.NewModule" }, { name: "main.NewApp", is_root: true, imports: [0] }],
+      components: [
+        { kind: "provider", type: "memory.Tasks", package: "example.com/memory", module: 0 },
+        {
+          kind: "controller",
+          type: "main.Tasks",
+          package: "main",
+          module: 1,
+          fields: [{ name: "Store", port: "domain.Tasks", to: 0, scope: "import" }],
+          routes: ["Qx3fZk0aB1cd"],
+        },
+      ],
+    });
+    const { dt, socket } = open(inChunks("providers", text, 50, 170));
+    const providers: Providers = await dt.section("providers");
+    expect(providers).toEqual(JSON.parse(text));
+    const [field] = providers.components[1]?.fields ?? [];
+    expect(providers.components[field?.to ?? -1]?.type).toBe("memory.Tasks");
+    expect(socket.published("snapshot").map((m) => m["data"])).toEqual([
+      { section: "providers" },
+      { section: "providers", id: 3, offset: 50 },
+      { section: "providers", id: 3, offset: 170 },
+    ]);
+  });
+
+  it("reads bootstrap, typed (BT1)", async () => {
+    const text = JSON.stringify({
+      started_at: "2026-12-04T09:12:01.123Z",
+      create_us: 4120,
+      steps: [{ kind: "init", name: "main.NewApp", module: 0, at_us: 310, duration_us: 0 }],
+    });
+    const { dt } = open(inChunks("bootstrap", text));
+    const bootstrap: Bootstrap = await dt.section("bootstrap");
+    expect(bootstrap).toEqual(JSON.parse(text));
+    expect(bootstrap.steps[0]?.duration_us).toBe(0);
+  });
 });
+
+function logEvent(
+  seq: number,
+  level: LogLevel,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return ringEvent(seq, { level, name: "Saved", ...extra });
+}
 
 describe("stream", () => {
   it("delivers live events in seq order and once each", async () => {
@@ -346,6 +397,31 @@ describe("stream", () => {
     ]);
     expect(got).toEqual([40, 1]);
   });
+
+  it("delivers logs typed, in seq order and once each, also after a reconnect (L7)", async () => {
+    const reads: unknown[] = [];
+    const { dt, socket } = open((topic, data) => {
+      reads.push([topic, data]);
+      return ring([logEvent(2, "warn"), logEvent(3, "fatal")], 1, 3);
+    });
+    const got: [number, LogLevel, unknown][] = [];
+    await dt.stream("logs", (e) => got.push([e.seq, e.level, e.fields?.["error"]]));
+    socket.event("logs", logEvent(1, "info"));
+    socket.event("logs", logEvent(2, "error", { fields: { error: "disk full" } }));
+    socket.event("logs", logEvent(2, "error"));
+    socket.drop(1001);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const next = DevtoolsSocket.current();
+    next.open();
+    await drain();
+    expect(next.sentJSON()[0]).toMatchObject({ type: "subscribe", topic: "logs" });
+    expect(reads).toEqual([["logs", { after: 2, limit: 100 }]]);
+    expect(got).toEqual([
+      [1, "info", undefined],
+      [2, "error", "disk full"],
+      [3, "fatal", undefined],
+    ]);
+  });
 });
 
 describe("recent", () => {
@@ -357,6 +433,26 @@ describe("recent", () => {
       ["subscribe", "storage", undefined],
       ["publish", "storage", { after: 2, limit: 5 }],
     ]);
+  });
+});
+
+describe("recent logs", () => {
+  it("reads typed events and the logger's level (V7, L7)", async () => {
+    const event = logEvent(3, "warn", { name: "StorageSlow", fields_dropped: 2 });
+    const reply = { schema: 1, first: 1, last: 3, events: [event], more: false };
+    const { dt, socket } = open(() => ({ reply: { ...reply, logger_level: "info" } }));
+    const r = await dt.recent("logs", { after: 2 });
+    expect(r).toEqual({ ...reply, logger_level: "info" });
+    const events: readonly LogEvent[] = r.events;
+    const level: LogLevel | "none" | undefined = r.logger_level;
+    const levels: LogLevel[] = r.events.map((e) => e.level);
+    expect([events[0]?.name, events[0]?.fields_dropped, level, levels]).toEqual([
+      "StorageSlow",
+      2,
+      "info",
+      ["warn"],
+    ]);
+    expect(socket.published("logs").map((m) => m["data"])).toEqual([{ after: 2 }]);
   });
 });
 
@@ -381,9 +477,11 @@ describe("onChange", () => {
     await dt.onChange((section, value) => got.push([section, value]));
     socket.event("snapshot", { schema: 1, section: "jobs", value: { items: [] } });
     socket.event("snapshot", { schema: 1, section: "modules" });
+    socket.event("snapshot", { schema: 1, section: "bootstrap", value: { steps: [] } });
     expect(got).toEqual([
       ["jobs", { items: [] }],
       ["modules", undefined],
+      ["bootstrap", { steps: [] }],
     ]);
   });
 });

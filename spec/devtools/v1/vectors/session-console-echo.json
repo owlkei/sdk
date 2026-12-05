@@ -1,0 +1,113 @@
+{
+  "name": "console-echo",
+  "kind": "session",
+  "description": "a console session subscribes to echo: the app's ack arrives as a frame event; close ends it with 1000",
+  "rules": [
+    "RC2",
+    "RC3",
+    "RC4",
+    "RC6"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"console\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"console\",\"data\":{\"op\":\"open\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "open",
+            "session": "@same:session",
+            "connection": "@id"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"console\",\"data\":{\"op\":\"send\",\"session\":{{session}},\"text\":\"{\\\"type\\\":\\\"subscribe\\\",\\\"id\\\":\\\"1\\\",\\\"topic\\\":\\\"echo\\\"}\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "3",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "sent"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "event",
+          "topic": "console",
+          "data": {
+            "schema": 1,
+            "session": "@same:session",
+            "kind": "frame",
+            "frame": "text",
+            "size": "@any",
+            "data": "@any"
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"4\",\"topic\":\"console\",\"data\":{\"op\":\"close\",\"session\":{{session}}}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "4",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "status": "closed"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "event",
+          "topic": "console",
+          "data": {
+            "schema": 1,
+            "session": "@same:session",
+            "kind": "close",
+            "code": 1000
+          }
+        }
+      }
+    }
+  ]
+}

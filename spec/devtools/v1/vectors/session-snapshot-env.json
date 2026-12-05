@@ -1,0 +1,48 @@
+{
+  "name": "snapshot-env",
+  "kind": "session",
+  "description": "publish to snapshot reads the configuration keys the app declares",
+  "rules": [
+    "S1",
+    "S2",
+    "EN1"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"snapshot\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"snapshot\",\"data\":{\"section\":\"env\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "section": "env",
+            "id": "@any",
+            "size": "@any",
+            "offset": 0,
+            "text": "@any"
+          }
+        }
+      }
+    }
+  ]
+}

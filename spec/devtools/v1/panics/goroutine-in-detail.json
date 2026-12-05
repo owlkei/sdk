@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF4"
+  ],
+  "output": "panic: invalid module: module factory 'main.settings' failed: the worker said\n\tgoroutine 1 [running]:\n\tand stopped\n\ngoroutine 1 [running]:\nmain.main()\n\texample.com/app/main.go:65 +0xa10\n",
+  "category": "invalid module",
+  "detail": "module factory 'main.settings' failed: the worker said\ngoroutine 1 [running]:\nand stopped"
+}

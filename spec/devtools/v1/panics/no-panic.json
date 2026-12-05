@@ -1,0 +1,8 @@
+{
+  "rules": [
+    "PF7"
+  ],
+  "output": "{\"time\":\"2026-12-04T20:37:58.810438215Z\",\"level\":\"INFO\",\"msg\":\"WebSocket\",\"path\":\"/ws\",\"max_memory\":\"256MiB\",\"max_memory_source\":\"default\",\"max_connections\":6553,\"max_connections_source\":\"memory\",\"max_connections_per_ip\":32,\"max_memory_per_ip\":\"32MiB\",\"max_lifetime\":86400000000000}\n{\"time\":\"2026-12-04T20:37:58.810832666Z\",\"level\":\"WARN\",\"msg\":\"SecurityCheck\",\"missing\":\"ws-hosts\",\"docs\":\"https://github.com/owlkei/go#production-checklist\"}\n",
+  "category": null,
+  "detail": ""
+}

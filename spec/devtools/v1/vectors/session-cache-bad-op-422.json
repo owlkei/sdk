@@ -1,0 +1,78 @@
+{
+  "name": "cache-bad-op-422",
+  "kind": "session",
+  "description": "an unknown op, and a value of 8 bytes, are 422 with fields, never an echo of the value",
+  "rules": [
+    "V6",
+    "AC3",
+    "CA6"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"cache\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"cache\",\"data\":{\"op\":\"zz-LEAK\",\"key\":\"mode\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "2",
+          "requestId": "@id",
+          "error": {
+            "code": 422,
+            "error": "Unprocessable Entity",
+            "message": "Unprocessable Entity",
+            "requestId": "@id",
+            "fields": {
+              "op": {
+                "rule": "oneof",
+                "message": "Must be one of the allowed values"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"3\",\"topic\":\"cache\",\"data\":{\"op\":\"set\",\"key\":\"mode\",\"value\":\"éééé\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "error",
+          "id": "3",
+          "requestId": "@id",
+          "error": {
+            "code": 422,
+            "error": "Unprocessable Entity",
+            "message": "Unprocessable Entity",
+            "requestId": "@id",
+            "fields": {
+              "value": {
+                "rule": "custom",
+                "message": "@any"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

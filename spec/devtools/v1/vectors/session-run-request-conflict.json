@@ -1,0 +1,51 @@
+{
+  "name": "run-request-conflict",
+  "kind": "session",
+  "description": "a run of GET /conflict replies the app's 409 with its headers, its body, its request ID and its requests event",
+  "rules": [
+    "RH1",
+    "RH6",
+    "RH7"
+  ],
+  "steps": [
+    {
+      "send": {
+        "text": "{\"type\":\"subscribe\",\"id\":\"1\",\"topic\":\"run-request\"}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "ack",
+          "id": "1",
+          "requestId": "@id"
+        }
+      }
+    },
+    {
+      "send": {
+        "text": "{\"type\":\"publish\",\"id\":\"2\",\"topic\":\"run-request\",\"data\":{\"method\":\"GET\",\"path\":\"/conflict\"}}"
+      }
+    },
+    {
+      "expect": {
+        "json": {
+          "type": "reply",
+          "id": "2",
+          "requestId": "@id",
+          "data": {
+            "schema": 1,
+            "end": "complete",
+            "code": 409,
+            "headers": "@any",
+            "body": "@any",
+            "body_size": "@any",
+            "duration_us": "@any",
+            "id": "@id",
+            "trace": "@any"
+          }
+        }
+      }
+    }
+  ]
+}
